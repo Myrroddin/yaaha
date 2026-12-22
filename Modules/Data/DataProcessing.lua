@@ -19,6 +19,7 @@ local next = next
 local pairs = pairs
 local RequestLoadItemDataByID = C_Item.RequestLoadItemDataByID
 local select = select
+local setmetatable = setmetatable
 local sort = table.sort
 local sqrt = math.sqrt
 local tostring = tostring
@@ -31,8 +32,8 @@ local hasMillingData = addon:GetModule("MillingData", true) ~= nil
 local hasProspectingData = addon:GetModule("ProspectingData", true) ~= nil
 local L = LibStub("AceLocale-3.0"):GetLocale("YAAHA")
 
-local SECONDS_PER_DAY = addon.secondsPerDay
 local MAX_HISTORY_DAYS = addon.marketHistoryDays
+local MAX_HISTORY_SECONDS = addon.marketHistorySeconds
 local ITEMS_PER_FRAME = 100
 local ITEM_DATA_TIMEOUT = 5
 local EARLY_OUTLIER_MIN_LISTINGS = 3
@@ -98,6 +99,9 @@ local trendFields = {
 	"monthlyMarketValue",
 	"bimonthlyMarketValue",
 }
+local marketWindows = { 3, 7, 14, 30, MAX_HISTORY_DAYS }
+local marketWindowWeights = { midweekWeights, weeklyWeights, biweeklyWeights, monthlyWeights, bimonthlyWeights }
+local rollingMarketCache = setmetatable({}, { __mode = "k" })
 
 local processingFrame = CreateFrame("Frame")
 processingFrame:Hide()
@@ -218,20 +222,22 @@ local function CalculateCurrentMarketValue(buyouts, buyoutListings)
 	return floor(correctedMean + 0.5)
 end
 
+local function IsRecentMarketTimestamp(timestamp, now)
+	local age = addon:GetTimestampAge(timestamp, now)
+	return age ~= nil and age < MAX_HISTORY_SECONDS
+end
+
 local function CopyAndPruneHistory(history, scanTime)
 	local result = {}
 	if history then
 		for index = 1, #history do
 			local observation = history[index]
-			local timestamp = observation.timestamp
-			local value = observation.value
-
-			-- Expiration happens only while processing a completed scan. Until then,
-			-- even data older than sixty days remains untouched in SavedVariables.
-			local age = timestamp and scanTime - timestamp
-			if value and age and age >= 0
-				and age < MAX_HISTORY_DAYS * SECONDS_PER_DAY then
+			local timestamp = type(observation) == "table" and observation.timestamp
+			local value = type(observation) == "table" and observation.value
+			-- Scans and sync retain only observations inside the current window.
+			if value and IsRecentMarketTimestamp(timestamp, scanTime) then
 				result[#result + 1] = {
+					day = addon:GetObservationDay(observation.day, timestamp),
 					timestamp = timestamp,
 					value = value,
 					synced = observation.synced,
@@ -243,31 +249,48 @@ local function CopyAndPruneHistory(history, scanTime)
 	return result
 end
 
-local function BuildRollingBands(history, scanTime)
+local function BuildRollingBands(history, scanTime, scanDay)
 	local bands = {}
+	local nextExpiry
+	scanDay = scanDay or addon:GetServerDay(scanTime)
 	for index = 1, #history do
 		local observation = history[index]
-		-- Band zero is the rolling 24 hours immediately before this scan, band one
-		-- is the preceding 24 hours, and so forth. The boundaries therefore follow
-		-- the scan time rather than midnight or the player's local time zone.
-		local age = floor((scanTime - observation.timestamp) / SECONDS_PER_DAY)
-		if age >= 0 and age < MAX_HISTORY_DAYS then
-			local band = bands[age]
-			if not band then
-				band = { total = 0, count = 0 }
-				bands[age] = band
+		-- Each band is one realm calendar date. Multiple scans during that date
+		-- update the same band, while server midnight advances every observation.
+		local timestamp = type(observation) == "table" and observation.timestamp
+		if IsRecentMarketTimestamp(timestamp, scanTime)
+			and type(observation.value) == "number" and observation.value > 0 then
+			local day = addon:GetObservationDay(observation.day, timestamp)
+			local age = scanDay - day
+			-- Recover a usable bucket if a saved or synced day is inconsistent
+			-- with its timestamp. Allow an extra date for clock changes.
+			if age < 0 or age > MAX_HISTORY_DAYS + 1 or age ~= age then
+				age = scanDay - addon:GetServerDay(timestamp)
 			end
-			band.total = band.total + observation.value
-			band.count = band.count + 1
+			if age >= 0 and age < MAX_HISTORY_DAYS then
+				local band = bands[age]
+				if not band then
+					band = { total = 0, count = 0 }
+					bands[age] = band
+				end
+				band.total = band.total + observation.value
+				band.count = band.count + 1
+				local expiresAt = timestamp + MAX_HISTORY_SECONDS
+				if not nextExpiry or expiresAt < nextExpiry then
+					nextExpiry = expiresAt
+				end
+			end
 		end
 	end
-	return bands
+	return bands, nextExpiry
 end
 
 local function CalculateRollingValue(bands, numDays, weights)
 	local total = 0
 	local totalWeight = 0
 
+	-- Reporting includes today and the preceding dates in this window.
+	-- Raw observations are retained separately by their elapsed age.
 	for age = 0, numDays - 1 do
 		local band = bands[age]
 		if band and band.count > 0 then
@@ -288,6 +311,149 @@ local function CalculateRollingValue(bands, numDays, weights)
 	return totalWeight > 0 and floor(total / totalWeight + 0.5) or nil
 end
 
+function module:IsRecentMarketTimestamp(timestamp, now)
+	return IsRecentMarketTimestamp(timestamp, now or GetServerTime())
+end
+
+function module:IsExpiredMarketTimestamp(timestamp, now)
+	local age = addon:GetTimestampAge(timestamp, now)
+	return age ~= nil and age >= MAX_HISTORY_SECONDS
+end
+
+local function ClearMarketSnapshot(data)
+	data.auctionCount, data.auctionQuantity = nil, nil
+	data.minBid, data.minBuyout, data.currentMarketValue = nil, nil, nil
+	data.lastScan, data.currentSynced = nil, nil
+end
+
+function module:GetRollingMarketValues(data, now)
+	local history = data and data.history
+	if not history or #history == 0 then
+		return
+	end
+	now = now or GetServerTime()
+	local today = addon:GetServerDay(now)
+	-- A stored window is relative to its scan. Rebase historical fallbacks to
+	-- today's realm date so expired observations stop counting between scans.
+	local cached = rollingMarketCache[data]
+	if not cached or cached.day ~= today or cached.nextExpiry and now >= cached.nextExpiry then
+		local bands, nextExpiry = BuildRollingBands(history, now, today)
+		cached = { day = today, nextExpiry = nextExpiry, values = {} }
+		for index = 1, #trendFields do
+			local rollingValue = CalculateRollingValue(bands, marketWindows[index], marketWindowWeights[index])
+			cached.values[trendFields[index]] = rollingValue
+		end
+		-- Scans and sync replace each item's record, invalidating this entry.
+		rollingMarketCache[data] = cached
+	end
+	return cached.values
+end
+
+function addon:GetFirstMarketValue(data)
+	if not data then
+		return
+	end
+	local now = GetServerTime()
+	local value = data.currentMarketValue
+	if value and value > 0 and IsRecentMarketTimestamp(data.lastScan, now) then
+		return value, "currentMarketValue"
+	end
+	local rollingValues = module:GetRollingMarketValues(data, now)
+	if rollingValues then
+		for index = 1, #trendFields do
+			local field = trendFields[index]
+			local rollingValue = rollingValues[field]
+			if rollingValue and rollingValue > 0 then
+				return rollingValue, field
+			end
+		end
+	end
+end
+
+local function PruneMarketItem(data, now, today)
+	local snapshotExpired = module:IsExpiredMarketTimestamp(data.lastScan, now)
+	local history = data.history
+	local count = 0
+	local removed = 0
+	local removedSnapshotObservation = false
+	if history then
+		for index = 1, #history do
+			local observation = history[index]
+			if type(observation) == "table"
+				and module:IsExpiredMarketTimestamp(observation.timestamp, now) then
+				removed = removed + 1
+				if snapshotExpired and observation.timestamp == data.lastScan then
+					removedSnapshotObservation = true
+				end
+			else
+				count = count + 1
+				history[count] = observation
+			end
+		end
+	end
+	-- A priced snapshot also appears in history. Count that observation once.
+	local removedRecords = removed + (snapshotExpired and not removedSnapshotObservation and 1 or 0)
+	if count == 0 and (snapshotExpired or removed > 0 and not data.lastScan) then
+		return false, removedRecords
+	end
+	if snapshotExpired then
+		ClearMarketSnapshot(data)
+	end
+	if history and removed > 0 then
+		for index = #history, count + 1, -1 do
+			history[index] = nil
+		end
+		local bands = BuildRollingBands(history, now, today)
+		for index = 1, #trendFields do
+			data[trendFields[index]] = CalculateRollingValue(bands,
+				marketWindows[index], marketWindowWeights[index])
+		end
+		data.trends = nil
+		rollingMarketCache[data] = nil
+	end
+	return true, removedRecords
+end
+
+function module:GetMarketItem(auctionDB, itemID, now)
+	local data = auctionDB and auctionDB[itemID]
+	if not data then
+		return
+	end
+	now = now or GetServerTime()
+	local oldest = data.history and data.history[1]
+	-- Scans and sync keep history ordered. Recheck at read time for clients
+	-- that stay logged in past a snapshot or observation's cutoff.
+	if self:IsExpiredMarketTimestamp(data.lastScan, now)
+		or type(oldest) == "table" and self:IsExpiredMarketTimestamp(oldest.timestamp, now) then
+		local keep = PruneMarketItem(data, now, addon:GetServerDay(now))
+		if not keep then
+			auctionDB[itemID] = nil
+			return
+		end
+	end
+	return data
+end
+
+function module:PruneMarketScope(scopeDB, now, today)
+	local changed = false
+	local removed = 0
+	local auctionDB = scopeDB.auctionDB
+	for itemID, data in pairs(auctionDB) do
+		local keep, itemRemoved = PruneMarketItem(data, now, today)
+		if not keep then
+			auctionDB[itemID] = nil
+		end
+		removed = removed + itemRemoved
+		changed = changed or itemRemoved > 0
+	end
+	local stats = scopeDB.auctionStats
+	if stats and self:IsExpiredMarketTimestamp(stats.lastScan, now) then
+		scopeDB.auctionStats = {}
+		changed = true
+	end
+	return changed, removed
+end
+
 local function ProcessItem(oldData, scanData, scanTime)
 	local history = CopyAndPruneHistory(oldData and oldData.history, scanTime)
 	local currentMarketValue
@@ -297,7 +463,11 @@ local function ProcessItem(oldData, scanData, scanTime)
 		-- enters history; the rolling calculations normalize market movement over time.
 		currentMarketValue = CalculateCurrentMarketValue(scanData.buyouts, scanData.buyoutListings)
 		if currentMarketValue then
-			history[#history + 1] = { timestamp = scanTime, value = currentMarketValue }
+			history[#history + 1] = {
+				day = addon:GetServerDay(scanTime),
+				timestamp = scanTime,
+				value = currentMarketValue,
+			}
 		end
 	end
 
@@ -537,6 +707,7 @@ local function FinishProcessing(success, result, vendorList, disenchantList,
 		addon.auctionDB[context.scope].auctionDB = result
 		addon.auctionDB[context.scope].auctionStats = context.scanStats
 		addon.db[context.scope].disenchantList = disenchantList
+		addon.db[context.scope].dealCacheLastScan = context.scanStats.lastScan
 		if millingList then
 			addon.db[context.scope].millingList = millingList
 		end
@@ -638,9 +809,13 @@ function module:MergeSyncedMarketItem(scope, itemID, incoming, scopeDB)
 		minBid = stored.minBid,
 		minBuyout = stored.minBuyout,
 	}
-	local changed = false
 	local now = GetServerTime()
 	local history = CopyAndPruneHistory(current.history, now)
+	local changed = #history < #(current.history or {})
+	if self:IsExpiredMarketTimestamp(current.lastScan, now) then
+		ClearMarketSnapshot(current)
+		changed = true
+	end
 	local seen = {}
 	for index = 1, #history do
 		local observation = history[index]
@@ -651,11 +826,11 @@ function module:MergeSyncedMarketItem(scope, itemID, incoming, scopeDB)
 		local observation = incomingHistory[index]
 		if type(observation) == "table" and type(observation.timestamp) == "number"
 			and type(observation.value) == "number" and observation.value > 0
-			and observation.timestamp <= now
-			and now - observation.timestamp < MAX_HISTORY_DAYS * SECONDS_PER_DAY then
+			and IsRecentMarketTimestamp(observation.timestamp, now) then
 			local key = format("%d:%d", observation.timestamp, observation.value)
 			if not seen[key] then
 				history[#history + 1] = {
+					day = addon:GetObservationDay(observation.day, observation.timestamp),
 					timestamp = observation.timestamp,
 					value = observation.value,
 					synced = true,
@@ -669,7 +844,7 @@ function module:MergeSyncedMarketItem(scope, itemID, incoming, scopeDB)
 
 	-- Two scans can share a one-second server timestamp. Comparing every snapshot
 	-- field supplies a stable tie-breaker so both peers retain the same snapshot.
-	if type(incoming.lastScan) == "number" and incoming.lastScan <= now
+	if IsRecentMarketTimestamp(incoming.lastScan, now)
 		and (incoming.lastScan > (current.lastScan or 0)
 			or incoming.lastScan == (current.lastScan or 0)
 			and SnapshotKey(incoming) > SnapshotKey(current)) then

@@ -90,7 +90,7 @@ local function GetMaterialValue(resolver, itemID, quantity)
 end
 
 local function GetMarketValue(resolver, itemID, quantity)
-	local value = resolver:GetCurrentMarketValue(itemID)
+	local value = resolver:GetFirstMarketValue(itemID)
 	return value and value * (quantity or 1) or nil
 end
 

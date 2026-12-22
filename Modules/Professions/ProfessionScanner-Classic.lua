@@ -77,7 +77,7 @@ local function GetSpellID(link)
 end
 
 local function GetCraftOutputItemID(name, outputLink, spellID)
-	local itemID = enchantingCraftData:GetCraftedItem(spellID)
+	local itemID = spellID and enchantingCraftData:GetCraftedItem(spellID)
 	if itemID then
 		return itemID
 	end

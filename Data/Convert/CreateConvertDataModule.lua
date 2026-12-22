@@ -86,14 +86,14 @@ function module:GetValue(itemInfo, scope, priceDB)
 	local allPathsPriced = true
 	for sourceItemID, sourcePerTarget in pairs(sources) do
 		local prices = auctionDB[sourceItemID]
-		local marketValue = addon:GetCurrentMarketValue(prices)
+		local marketValue, priceSource = addon:GetFirstMarketValue(prices)
 		local totalValue = marketValue
 			and addon:RoundMoney(marketValue * sourcePerTarget) or nil
 		local result = {
 			itemID = sourceItemID,
 			quantity = sourcePerTarget,
 			marketValue = marketValue,
-			priceSource = marketValue and "currentMarketValue" or nil,
+			priceSource = priceSource,
 			missingPrice = not marketValue,
 			totalValue = totalValue,
 		}

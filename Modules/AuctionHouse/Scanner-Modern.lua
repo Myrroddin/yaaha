@@ -260,14 +260,26 @@ local function OnScanProcessed(success, scope)
 	module:SendMessage("YAAHA_VENDOR_CACHE_READY", scope)
 end
 
+local function FailScan()
+	ResetReplicateState()
+	scanning = false
+	scanScope = nil
+	auctionHouseUI:SetScanStatus(L["Scan unavailable."])
+	UpdateScanButton()
+end
+
 local function FinishScan()
+	local completedDB = auctionDB
+	if not completedDB then
+		FailScan()
+		return
+	end
 	local numItems = 0
-	for _ in pairs(auctionDB) do
+	for _ in pairs(completedDB) do
 		numItems = numItems + 1
 	end
 	addon:Printf(L["Finished scanning %d listings across %d items."], numListings, numItems)
 
-	local completedDB = auctionDB
 	local scope = scanScope
 	ResetReplicateState()
 	auctionHouseUI:SetScanStatus(L["Processing scan data..."])
@@ -280,14 +292,6 @@ local function FinishScan()
 		scanScope = nil
 		auctionHouseUI:SetScanStatus(L["Scan unavailable."])
 	end
-end
-
-local function FailScan()
-	ResetReplicateState()
-	scanning = false
-	scanScope = nil
-	auctionHouseUI:SetScanStatus(L["Scan unavailable."])
-	UpdateScanButton()
 end
 
 local function ProcessInitialBatch()

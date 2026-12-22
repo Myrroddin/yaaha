@@ -4,6 +4,7 @@ local C_EncodingUtil = C_EncodingUtil
 local FACTION_NEUTRAL = FACTION_NEUTRAL
 local format = string.format
 local GetNormalizedRealmName = GetNormalizedRealmName
+local GetServerTime = GetServerTime
 local LibStub = LibStub
 local next = next
 local pairs = pairs
@@ -16,6 +17,8 @@ local type = type
 local addon = LibStub("AceAddon-3.0"):GetAddon("YAAHA")
 local module = addon:NewModule("AuctionDB", "AceEvent-3.0")
 local usesSharedAuctionHouse = addon.usesSharedAuctionHouse
+local dataProcessing = addon:GetModule("DataProcessing")
+local saleCollector = addon:GetModule("SaleCollector")
 local L = LibStub("AceLocale-3.0"):GetLocale("YAAHA")
 
 local BASE64_VARIANT = addon.base64Variant
@@ -38,7 +41,10 @@ local oppositeFactionKey
 local oppositeFactionLoaded = false
 local previousPayloads = {}
 local restoreFailed = {}
+local startupPrunedRecords = 0
+local startupReported = false
 local SCOPES = { "factionrealm", "realm" }
+local DEAL_CACHE_FIELDS = { "vendorList", "disenchantList", "millingList", "prospectList" }
 
 local function SortByLastScan(left, right)
 	return left.lastScan > right.lastScan
@@ -234,17 +240,115 @@ local function StoreScope(scope)
 	scopeDB.auctionDB = nil
 end
 
+local function PruneDealCache(scopeDB, lastScan, now)
+	if not dataProcessing:IsExpiredMarketTimestamp(scopeDB.dealCacheLastScan or lastScan, now) then
+		return
+	end
+	scopeDB.dealCacheLastScan = nil
+	for index = 1, #DEAL_CACHE_FIELDS do
+		scopeDB[DEAL_CACHE_FIELDS[index]] = nil
+	end
+end
+
+local function PruneSavedPayload(payload, now, today)
+	local auctionDB = DecodeAuctionDB(payload)
+	if not auctionDB then
+		return payload, nil, 0
+	end
+	local changed, removed = dataProcessing:PruneMarketScope({ auctionDB = auctionDB }, now, today)
+	if not next(auctionDB) then
+		return nil, auctionDB, removed
+	end
+	if changed then
+		-- If recompression fails, keep the recoverable payload. A later load
+		-- will still prune the decoded records before exposing them.
+		local updated = EncodeAuctionDB(auctionDB)
+		if not updated then
+			return payload, auctionDB, 0
+		end
+		payload = updated
+	end
+	return payload, auctionDB, removed
+end
+
+local function PruneSavedScope(scopeDB, now, today)
+	local stored = scopeDB.compressedAuctionDB
+	if type(stored) ~= "table" or stored.version ~= FORMAT_VERSION then
+		local data = { auctionDB = scopeDB.auctionDB or {}, auctionStats = scopeDB.auctionStats }
+		local _, removed = dataProcessing:PruneMarketScope(data, now, today)
+		scopeDB.auctionStats = data.auctionStats
+		return removed
+	end
+
+	local payload, auctionDB, removed = PruneSavedPayload(stored.payload, now, today)
+	local backupPayload, backupDB, backupRemoved = PruneSavedPayload(stored.backupPayload, now, today)
+	if not auctionDB and not backupDB then
+		return 0
+	end
+
+	local data = { auctionDB = {}, auctionStats = scopeDB.auctionStats }
+	dataProcessing:PruneMarketScope(data, now, today)
+	scopeDB.auctionStats = data.auctionStats
+	if payload or backupPayload then
+		stored.payload, stored.backupPayload = payload or backupPayload, payload and backupPayload or nil
+	else
+		scopeDB.compressedAuctionDB = nil
+	end
+	-- The backup is a second copy of the same market history. Count it only
+	-- when it is the recoverable copy used for the scope.
+	return auctionDB and removed or backupRemoved
+end
+
 function module:OnInitialize()
 	self.db = LibStub("AceDB-3.0"):New("YAAHA_AuctionDBDB", defaults, true)
 	addon.auctionDB = self.db
+	local now = GetServerTime()
+	local today = addon:GetServerDay(now)
 	for index = 1, #SCOPES do
-		RestoreScope(SCOPES[index])
+		local scope = SCOPES[index]
+		local scopeDB = self.db[scope]
+		PruneDealCache(addon.db[scope], scopeDB.auctionStats.lastScan, now)
+		RestoreScope(scope)
+		local changed, removed = dataProcessing:PruneMarketScope(scopeDB, now, today)
+		startupPrunedRecords = startupPrunedRecords + removed
+		if changed then
+			local payload, decoded = PruneSavedPayload(previousPayloads[scope], now, today)
+			previousPayloads[scope] = decoded and payload or nil
+		end
+		local savedScopes = self.db.sv[scope] or {}
+		local savedDealScopes = addon.db.sv[scope] or {}
+		for key, savedScope in pairs(savedDealScopes) do
+			if key ~= self.db.keys[scope] then
+				local stats = savedScopes[key] and savedScopes[key].auctionStats
+				PruneDealCache(savedScope, stats and stats.lastScan, now)
+			end
+		end
+		for key, savedScope in pairs(savedScopes) do
+			if key ~= self.db.keys[scope] then
+				startupPrunedRecords = startupPrunedRecords + PruneSavedScope(savedScope, now, today)
+			end
+		end
 	end
 end
 
 function module:OnEnable()
 	LoadOppositeFactionData()
 	self:RegisterEvent("PLAYER_LOGOUT")
+	if startupReported then
+		return
+	end
+	startupReported = true
+
+	local removed = startupPrunedRecords + saleCollector:GetStartupPrunedRecords()
+	if removed > 0 and addon.db.profile.showPruningMessage then
+		addon:Printf(L["Pruned records: %d"], removed)
+	end
+	local activeMarket = self.db.factionrealm
+	if (addon.playerFaction == "Alliance" or addon.playerFaction == "Horde")
+		and not restoreFailed.factionrealm and not next(activeMarket.auctionDB)
+		and not dataProcessing:IsRecentMarketTimestamp(activeMarket.auctionStats.lastScan) then
+		addon:Print(L["No auction data. Scan the auction house to get started."])
+	end
 end
 
 function module:GetOppositeFactionData()

@@ -48,13 +48,17 @@ local classicPurchaseHookClaim
 local modernPurchaseHookClaim
 local modernAuctions = {}
 local pendingCommodityPurchase
+local startupPrunedRecords = 0
 local OUTBID_MAIL_PATTERN = AUCTION_OUTBID_MAIL_SUBJECT
 	and "^" .. stringGsub(AUCTION_OUTBID_MAIL_SUBJECT, "%%s", "(.+)") .. "$"
 local usesModernAuctionHouse = C_AuctionHouse ~= nil and C_AuctionHouse.GetOwnedAuctions ~= nil
 
-local function IsRecentTimestamp(timestamp, now)
-	return type(timestamp) == "number" and timestamp <= now
-		and now - timestamp < SALE_HISTORY_SECONDS
+local function IsRecentTimestamp(timestamp, now, day)
+	local age = addon:GetTimestampAge(timestamp, now)
+	if not age or age >= SALE_HISTORY_SECONDS then
+		return false
+	end
+	return true, addon:GetObservationDay(day, timestamp)
 end
 
 local function IsValidSaleObservation(observation, now, allowTrade)
@@ -64,14 +68,16 @@ local function IsValidSaleObservation(observation, now, allowTrade)
 	local validSource = observation.source == "seller" or observation.source == "failure"
 		or not allowTrade and observation.source == "buyer"
 		or allowTrade and observation.source == "trade"
+	local recent, day = IsRecentTimestamp(observation.timestamp, now, observation.day)
 	if not validSource
 		or type(observation.attempted) ~= "number" or observation.attempted <= 0
 		or type(observation.sold) ~= "number" or observation.sold < 0
 		or observation.sold > observation.attempted
 		or type(observation.totalSaleValue) ~= "number" or observation.totalSaleValue < 0
-		or not IsRecentTimestamp(observation.timestamp, now) then
+		or not recent then
 		return false
 	end
+	observation.day = day
 	if observation.source == "failure" then
 		return observation.sold == 0 and observation.totalSaleValue == 0
 	end
@@ -176,58 +182,58 @@ local function MatchKey(auctionHouseType, itemID, count, saleValue, seller, auct
 	end
 end
 
-local function PruneRealmSales(data, now)
+local function PruneSaleObservations(data, now, allowTrade)
 	local observations = type(data) == "table" and data.observations
 	if type(observations) ~= "table" then
-		return false
+		return false, 0
 	end
+	local count = #observations
 	local writeIndex = 1
-	for index = 1, #observations do
+	for index = 1, count do
 		local observation = observations[index]
-		if IsValidSaleObservation(observation, now, false) then
+		if IsValidSaleObservation(observation, now, allowTrade) then
 			observations[writeIndex] = observation
 			writeIndex = writeIndex + 1
 		end
 	end
-	for index = #observations, writeIndex, -1 do
+	for index = count, writeIndex, -1 do
 		observations[index] = nil
 	end
-	return observations[1] ~= nil
+	return observations[1] ~= nil, count - writeIndex + 1
+end
+
+local function PruneRealmSales(data, now)
+	return PruneSaleObservations(data, now, false)
 end
 
 local function PrunePersonalSales(data, now)
-	local observations = type(data) == "table" and data.observations
-	if type(observations) ~= "table" then
-		return false
-	end
-	local writeIndex = 1
-	for index = 1, #observations do
-		local observation = observations[index]
-		if IsValidSaleObservation(observation, now, true) then
-			observations[writeIndex] = observation
-			writeIndex = writeIndex + 1
+	return PruneSaleObservations(data, now, true)
+end
+
+local function PruneSales(sales, now)
+	local removed = 0
+	for _, realmSales in pairs(sales.auctionHouses or {}) do
+		for itemID, data in pairs(realmSales) do
+			local keep, count = PruneRealmSales(data, now)
+			if not keep then
+				realmSales[itemID] = nil
+			end
+			removed = removed + count
 		end
 	end
-	for index = #observations, writeIndex, -1 do
-		observations[index] = nil
+	local personal = sales.personal or {}
+	for itemID, data in pairs(personal) do
+		local keep, count = PrunePersonalSales(data, now)
+		if not keep then
+			personal[itemID] = nil
+		end
+		removed = removed + count
 	end
-	return observations[1] ~= nil
+	return removed
 end
 
 local function PruneAllSales()
-	local now = GetServerTime()
-	for _, realmSales in pairs(addon.db.realm.sales.auctionHouses) do
-		for itemID, data in pairs(realmSales) do
-			if not PruneRealmSales(data, now) then
-				realmSales[itemID] = nil
-			end
-		end
-	end
-	for itemID, data in pairs(addon.db.realm.sales.personal) do
-		if not PrunePersonalSales(data, now) then
-			addon.db.realm.sales.personal[itemID] = nil
-		end
-	end
+	PruneSales(addon.db.realm.sales, GetServerTime())
 end
 
 local function GetTrackingStarted(auctionHouseType, now)
@@ -238,14 +244,13 @@ local function GetTrackingStarted(auctionHouseType, now)
 		timestamp = now
 		trackingStarted[resolvedType] = timestamp
 	end
-	return max(timestamp, now - SALE_HISTORY_SECONDS), resolvedType
+	return timestamp, resolvedType
 end
 
 local function MergeTrackingStarted(auctionHouseType, timestamp, now)
 	if type(timestamp) ~= "number" or timestamp > now then
 		return false
 	end
-	timestamp = max(timestamp, now - SALE_HISTORY_SECONDS)
 	local current, resolvedType = GetTrackingStarted(auctionHouseType, now)
 	if timestamp >= current then
 		return false
@@ -283,7 +288,8 @@ local function RecordRealmObservation(auctionHouseType, itemID, attempted, sold,
 
 	local now = GetServerTime()
 	timestamp = timestamp or now
-	if not IsRecentTimestamp(timestamp, now) then
+	local recent, day = IsRecentTimestamp(timestamp, now)
+	if not recent then
 		return
 	end
 	MergeTrackingStarted(auctionHouseType, timestamp, now)
@@ -292,6 +298,7 @@ local function RecordRealmObservation(auctionHouseType, itemID, attempted, sold,
 	addon.db.char.syncSequence = addon.db.char.syncSequence + 1
 	data.observations[observationIndex] = {
 		auctionID = auctionID,
+		day = day,
 		matchKey = matchKey,
 		privateSafe = true,
 		timestamp = timestamp,
@@ -317,12 +324,14 @@ local function RecordPersonalObservation(itemID, attempted, sold, saleValue, sou
 
 	local now = GetServerTime()
 	timestamp = timestamp or now
-	if not IsRecentTimestamp(timestamp, now) then
+	local recent, day = IsRecentTimestamp(timestamp, now)
+	if not recent then
 		return
 	end
 	PrunePersonalSales(data, now)
 	data.observations[#data.observations + 1] = {
 		attempted = attempted,
+		day = day,
 		resolutionKey = resolutionKey,
 		sold = sold,
 		source = source,
@@ -381,16 +390,14 @@ local function ListingKey(itemID, count, minBid, buyout)
 	return format("%d:%d:%d:%d", itemID, count, minBid, buyout)
 end
 
-local function PruneSaleLedger(scope, now)
-	local ledger = addon.db.char.saleLedger[scope]
-	if not ledger then
-		return
-	end
-	for index = #ledger, 1, -1 do
+local function PruneSaleLedger(ledger, now)
+	local count = #ledger
+	for index = count, 1, -1 do
 		if now - ledger[index].timestamp >= SALE_HISTORY_SECONDS then
 			tableRemove(ledger, index)
 		end
 	end
+	return count - #ledger
 end
 
 local function AddSaleLedgerEntry(scope, listing)
@@ -403,7 +410,7 @@ local function AddSaleLedgerEntry(scope, listing)
 		ledger = {}
 		addon.db.char.saleLedger[scope] = ledger
 	end
-	PruneSaleLedger(scope, GetServerTime())
+	PruneSaleLedger(ledger, GetServerTime())
 	ledger[#ledger + 1] = {
 		auctionID = listing.auctionID,
 		auctionHouseType = auctionHouseType,
@@ -1034,7 +1041,7 @@ local function CollectAuctionInvoice(invoice)
 	-- Seller invoices have no itemID or auction-house type. The unresolved-sale
 	-- ledger survives owner-list refreshes, cancellations, logout, and mail delays.
 	for scope, ledger in pairs(addon.db.char.saleLedger) do
-		PruneSaleLedger(scope, GetServerTime())
+		PruneSaleLedger(ledger, GetServerTime())
 		for index = #ledger, 1, -1 do
 			local listing = ledger[index]
 			if listing.name == invoice.itemName and listing.count == invoice.count and listing.buyout == invoice.buyout then
@@ -1223,12 +1230,32 @@ function module:OnInitialize()
 	inventoryAverageBuy = addon:GetModule("InventoryAverageBuy")
 	scanner = addon:GetModule("Scanner")
 	vendorFlipTracking = addon:GetModule("VendorFlipTracking")
-	-- GetServerTime continues across logout. Clear the complete rolling sale window
-	-- as soon as AceDB is available rather than waiting for a mailbox or sync event.
-	PruneAllSales()
+	-- Sweep the saved sale windows and ledgers even for characters and realms
+	-- the player has not visited since the records expired.
+	local now = GetServerTime()
+	startupPrunedRecords = PruneSales(addon.db.realm.sales, now)
+	for key, scope in pairs(addon.db.sv.realm or {}) do
+		if key ~= addon.db.keys.realm and scope.sales then
+			startupPrunedRecords = startupPrunedRecords + PruneSales(scope.sales, now)
+		end
+	end
+	for _, ledger in pairs(addon.db.char.saleLedger) do
+		startupPrunedRecords = startupPrunedRecords + PruneSaleLedger(ledger, now)
+	end
+	for key, scope in pairs(addon.db.sv.char or {}) do
+		if key ~= addon.db.keys.char then
+			for _, ledger in pairs(scope.saleLedger or {}) do
+				startupPrunedRecords = startupPrunedRecords + PruneSaleLedger(ledger, now)
+			end
+		end
+	end
 	-- The sales-per-day denominator begins when YAAHA starts observing a market.
 	-- Existing observations can establish an earlier start after an update.
 	InitializeTrackingStarted()
+end
+
+function module:GetStartupPrunedRecords()
+	return startupPrunedRecords
 end
 
 function module:OnEnable()
@@ -1463,10 +1490,10 @@ function module:GetRealmRollingSaleMetrics(itemID, auctionHouseType)
 	end
 
 	local trackingStarted = GetTrackingStarted(auctionHouseType, now)
-	-- A new installation reports against the time it has actually observed. The
-	-- denominator grows continuously from one day and stops at the retained 60 days.
-	local observedDays = min(SALE_HISTORY_DAYS,
-		max(1, (now - trackingStarted) / SECONDS_PER_DAY))
+	-- A new installation begins with one observed server date. The denominator
+	-- advances at realm midnight up to sixty days. Retention uses elapsed time.
+	local trackingAge = addon:GetServerDay(now) - addon:GetServerDay(trackingStarted)
+	local observedDays = min(SALE_HISTORY_DAYS, max(1, trackingAge + 1))
 	return attempted > 0 and sold / attempted or nil, sold / observedDays,
 		sold > 0 and totalSaleValue / sold or nil
 end

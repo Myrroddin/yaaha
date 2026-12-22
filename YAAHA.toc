@@ -1,4 +1,4 @@
-## Interface: 120105, 50504, 38002, 20506, 16001, 11509
+## Interface: 120107, 50504, 38002, 20506, 16001, 11509
 ## Title: YAAHA
 ## Notes: Yet Another Auction House Addon
 ## Notes-deDE: @localization(locale="deDE", key="Notes", namespace="ToC")@

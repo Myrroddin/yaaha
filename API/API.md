@@ -153,7 +153,9 @@ Returns `nil` when YAAHA has no public data for the item. Otherwise it returns a
 | `monthlyMarketValue` | `integer?` | Weighted rolling thirty-day market value. |
 | `bimonthlyMarketValue` | `integer?` | Weighted rolling sixty-day market value. |
 
-`firstNonZeroMarketValue` checks the six market-value fields from current through sixty-day. Its source is the matching field name. Minimum bid and buyout are literal prices and are never market-value fallbacks.
+`firstNonZeroMarketValue` checks the market values in this order: current scan, then 3, 7, 14, 30, and 60 days. Its source is the matching field name. Each rolling window includes today and the preceding server dates in that window, and rolls over at server midnight. Stored market and sales observations expire after 60 full days (5,184,000 seconds), measured from their timestamps. Minimum bid and buyout are separate prices.
+
+Rolling market periods use server calendar dates, from midnight to midnight. Multiple scans on the same server date continue updating that date's observation band rather than advancing the window.
 
 ### `IterateAuctionHouse`
 
@@ -195,7 +197,7 @@ These functions accept `(itemID, auctionHouseType)` and return only the named va
 local stats = YAAHA_API.GetAuctionHouseStats(auctionHouseType)
 ```
 
-Returns `nil` when no complete scan or synchronized snapshot is available. Otherwise it returns a `YAAHA_API.AuctionHouseStats` snapshot:
+Returns `nil` when there is no complete local or synchronized snapshot within the 60-day retention window. Otherwise it returns a `YAAHA_API.AuctionHouseStats` snapshot:
 
 | Key | Type | Meaning |
 | --- | --- | --- |
@@ -244,9 +246,10 @@ message. Every price source must resolve to a positive value.
 `reagentCost` is available only when the item is used by at least one known recipe
 in the active faction-realm. Its calculation first honors an authoritative
 item-specific derived method.
-Without one, a known unlimited vendor price is authoritative; otherwise YAAHA
-compares the current market value, conversions, and recursively known crafting
-paths. The soulbound estimate is the final eligible fallback.
+For other reagents, YAAHA compares the first positive market value, known
+unlimited vendor prices, conversions priced from their inputs' first positive
+market values, and recursively known crafting paths. The soulbound estimate is
+the final eligible fallback.
 
 ### `IsPriceSourceValid`
 
@@ -277,7 +280,7 @@ returns `nil` followed by a non-localized error message.
 
 ## Realm sale metrics
 
-These functions accept `(itemID, auctionHouseType)`. Each observation expires exactly 60 days after its confirmed auction outcome.
+These functions accept `(itemID, auctionHouseType)`. YAAHA groups observations by server calendar date, from midnight to midnight, and retains the current date plus the preceding 59 dates.
 
 | Function | Return | Meaning |
 | --- | --- | --- |
@@ -291,7 +294,7 @@ The quantity is transaction volume, not a count of unique physical items. Buying
 
 Faction-separated clients keep Alliance, Horde, and Neutral observations separate. Mists and Retail use their shared market. These values describe confirmed transactions YAAHA observed or received through guild synchronization; they are not a claim to cover every transaction in the market. A known sale rate or sales-per-day value may validly be `0`; `nil` means there is no usable observation.
 
-The observed window begins when YAAHA first tracks that market. Guild synchronization may move its start earlier when another installation supplies older observations. The denominator has a one-day minimum for a new installation and reaches a maximum of 60 days. Consequently, one item sold during a mature 60-day window returns approximately `0.016667`, while one item sold during the first observed day returns `1`. The API preserves the fractional value; YAAHA applies the user's decimal-place preference only when displaying it.
+The observed window begins on the server date when YAAHA first tracks that market. Guild synchronization may move its start to an earlier server date when another installation supplies older observations. The denominator has a one-day minimum for a new installation, advances at server midnight, and reaches a maximum of 60 days. Consequently, one item sold during a mature 60-day window returns approximately `0.016667`, while one item sold during the first observed day returns `1`. The API preserves the fractional value; YAAHA applies the user's decimal-place preference only when displaying it.
 
 Personal sale history is private user activity and is not exposed by the public API.
 
@@ -344,17 +347,16 @@ local value = YAAHA_API.GetBreakdownValue(itemID, auctionHouseType)
 local full = YAAHA_API.GetBreakdownValue(itemID, auctionHouseType, true)
 ```
 
-YAAHA prices every possible result with its positive `currentMarketValue` from
-the selected market. Historical market windows, minimum bids, and minimum buyouts
-are not substituted. This keeps the value tied to materials present in the latest
-market snapshot.
+YAAHA prices each possible result with its first positive market value from the
+selected market, checking the current scan and then the rolling windows up to
+60 days.
 
 Without `fullResults`, the function returns the complete expected value of one
 input item in copper. It returns `nil` when the item is unknown, the request is
-invalid, or any possible result lacks a current price.
+invalid, or any possible result lacks a usable market value.
 
 With `fullResults = true`, it returns a `YAAHA_API.PricedBreakdownResults`
-snapshot only when every possible material has a valid current price. The public
+snapshot only when every possible material has a usable market value. The public
 API never exposes a partial aggregate:
 
 | Key | Type | Meaning |
@@ -370,8 +372,8 @@ Each priced material contains the fields from `BreakdownMaterial` plus:
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `marketValue` | `integer` | Per-unit current market value in copper. |
-| `priceSource` | `string` | `"currentMarketValue"`. |
+| `marketValue` | `integer` | First positive market value per unit in copper. |
+| `priceSource` | `YAAHA_API.MarketValueSource` | Market window that supplied the price. |
 | `expectedValue` | `integer` | Probability-adjusted material value per operation in copper. |
 | `missingPrice` | `boolean` | Always `false`; incomplete priced results return `nil`. |
 
@@ -404,7 +406,7 @@ local value = YAAHA_API.GetRecipeCraftingValue(
 
 `fullResults = true` returns a `CraftingResult`; otherwise the return is only its per-unit `value`. `currentCharacterOnly = true` restricts candidates to the logged-in character. When it is false or omitted, all recipes in the applicable faction-realm profession store may be considered.
 
-Both functions return `nil` when the recipe is unknown or any required material lacks a valid acquisition value. A tradeable reagent absent from the current market remains unavailable unless YAAHA knows another real vendor, conversion, crafting, or authoritative derived-value path. Only soulbound or quest-bound materials may receive a final estimated fallback.
+Both functions return `nil` when the recipe is unknown or any required material lacks a valid acquisition value. A tradeable reagent can still be valued from its market history or from a vendor, conversion, crafting, or authoritative derived-value path. Only soulbound or quest-bound materials may receive a final estimated fallback.
 
 On Retail, YAAHA records the current character's recipe-specific Resourcefulness and Multicraft chances when the profession is scanned. Profession equipment and specialization changes made while that profession is open trigger another scan. Other characters retain their last recorded profession snapshot until their profession is opened again. A recipe unsupported by either stat retains a zero chance and receives no adjustment.
 
@@ -452,14 +454,14 @@ Each crafting material contains:
 
 | Value | Meaning |
 | --- | --- |
-| `"market"` | The reagent's current market value. |
+| `"market"` | The reagent's first positive market value. |
 | `"vendor"` | A known unlimited-supply NPC price. |
 | `"convert"` | A known conversion or complete averaged conversion family was less expensive. |
 | `"crafting"` | A recorded recipe for the reagent was less expensive. |
 | `"derived"` | An authoritative item-specific method replaced YAAHA's default material-cost method and supplied the material's opportunity cost. |
 | `"soulboundFallback"` | A last-resort estimate for a soulbound or quest-bound reagent after real values failed. |
 
-A `CraftingConversion` contains the source material's `itemID`, the source `quantity` required for one requested unit, and `priceSource`. Conversion pricing currently uses the source material's `currentMarketValue`, so a present `priceSource` is `"currentMarketValue"`. When several interchangeable conversion paths exist, YAAHA averages their complete per-unit costs before comparing that family with other acquisition methods. Because no individual source represents the average, `conversion` is omitted for that material.
+A `CraftingConversion` contains the source material's `itemID`, the source `quantity` required for one requested unit, and `priceSource` identifying its first positive market value. When several interchangeable conversion paths exist, YAAHA averages their complete per-unit costs before comparing that family with other acquisition methods. Because no individual source represents the average, `conversion` is omitted for that material.
 
 ## Callbacks
 
@@ -505,3 +507,4 @@ A synchronized packet which adds no newer or missing data does not fire the call
 `API.lua` publishes [WoWLua-LS](https://tradeskillmaster.github.io/wowlua-ls/guide/why-wowlua-ls) annotations for the global API, accepted auction-house strings, callbacks, and return tables. When YAAHA's source is visible to the language server, consumers receive completion, hover documentation, literal suggestions, argument checking, and nil-aware return types.
 
 Supporting names such as `YAAHA_API.ItemData` and `YAAHA_API.CraftingResult` are editor metadata, not runtime fields consumers must access.
+

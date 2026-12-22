@@ -281,8 +281,7 @@ function methods:GetValue(itemInfo, scope, priceDB)
 	for index = 1, #breakdown.results do
 		local result = breakdown.results[index]
 		local prices = auctionDB[result.itemID]
-		result.marketValue = addon:GetCurrentMarketValue(prices)
-		result.priceSource = result.marketValue and "currentMarketValue" or nil
+		result.marketValue, result.priceSource = addon:GetFirstMarketValue(prices)
 		result.missingPrice = not result.marketValue
 		if result.missingPrice then
 			result.expectedValue = nil
@@ -293,7 +292,7 @@ function methods:GetValue(itemInfo, scope, priceDB)
 		end
 	end
 	-- Preserve each known output price for tooltip detail, but expose no aggregate
-	-- unless every possible output has a current value. Partial totals would make a
+	-- unless every possible output has a market value. Partial totals would make a
 	-- deal search or public API result look cheaper than the data supports.
 	breakdown.expectedValue = complete and total or nil
 	breakdown.expectedUnitValue = complete and total / breakdown.requiredQuantity or nil

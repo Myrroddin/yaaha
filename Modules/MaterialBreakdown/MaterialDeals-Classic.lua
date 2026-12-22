@@ -18,7 +18,6 @@ local LibStub = LibStub
 local pairs = pairs
 local PlaceAuctionBid = PlaceAuctionBid
 local QueryAuctionItems = QueryAuctionItems
-local RENOWN_LEVEL_UP_SKIP_BUTTON = RENOWN_LEVEL_UP_SKIP_BUTTON
 local sort = table.sort
 local StaticPopupDialogs = StaticPopupDialogs
 local StaticPopup_Hide = StaticPopup_Hide
@@ -574,7 +573,7 @@ end
 StaticPopupDialogs[POPUP_NAME] = {
 	text = "%s",
 	button1 = BUYOUT,
-	button2 = RENOWN_LEVEL_UP_SKIP_BUTTON,
+	button2 = L["Skip"],
 	OnAccept = function(_, data)
 		module:BuyCandidate(data)
 	end,

@@ -70,7 +70,7 @@ function addon:GetOptions()
 						order = 10,
 						type = "select",
 						width = "relative",
-						relWidth = 0.33,
+						relWidth = 1 / 3,
 						name = L["Open auction house to"],
 						desc = L["Choose the page shown whenever the auction house is opened."],
 						values = {
@@ -93,7 +93,7 @@ function addon:GetOptions()
 						order = 20,
 						type = "select",
 						width = "relative",
-						relWidth = 0.33,
+						relWidth = 1 / 3,
 						name = L["Coin display"],
 						desc = L["Choose between Blizzard's coin textures and localized denomination letters."],
 						values = {
@@ -112,7 +112,7 @@ function addon:GetOptions()
 						order = 30,
 						type = "range",
 						width = "relative",
-						relWidth = 0.33,
+						relWidth = 1 / 3,
 						name = L["Decimal places"],
 						desc = L["Choose how many decimal places YAAHA displays."],
 						get = function()
@@ -125,8 +125,22 @@ function addon:GetOptions()
 						max = 3,
 						step = 1,
 					},
-					syncData = {
+					showPruningMessage = {
 						order = 40,
+						type = "toggle",
+						width = "relative",
+						relWidth = 0.5,
+						name = L["Show login cleanup summary"],
+						desc = L["Show a chat message at login after YAAHA removes expired records."],
+						get = function()
+							return addon.db.profile.showPruningMessage
+						end,
+						set = function(_, value)
+							addon.db.profile.showPruningMessage = value
+						end,
+					},
+					syncData = {
+						order = 50,
 						type = "toggle",
 						width = "relative",
 						relWidth = 0.5,
@@ -143,7 +157,7 @@ function addon:GetOptions()
 						end
 					},
 					formatLargeNumbers = {
-						order = 50,
+						order = 60,
 						type = "toggle",
 						width = "relative",
 						relWidth = 0.5,
@@ -158,7 +172,7 @@ function addon:GetOptions()
 						end
 					},
 					includeBreakEvenVendorDeals = {
-						order = 60,
+						order = 70,
 						type = "toggle",
 						width = "relative",
 						relWidth = 0.5,
@@ -172,17 +186,16 @@ function addon:GetOptions()
 						end
 					},
 					total = {
-						order = 70,
+						order = 80,
 						type = "description",
 						width = "relative",
 						relWidth = 0.5,
 						name = function()
-							return format(L["Vendor flip profit: %s"],
-								vendorFlipTracking:GetFormattedProfit())
+							return format(L["Vendor flip profit: %s"], vendorFlipTracking:GetFormattedProfit())
 						end
 					},
 					reset = {
-						order = 80,
+						order = 90,
 						type = "execute",
 						width = "relative",
 						relWidth = 0.5,
@@ -193,7 +206,7 @@ function addon:GetOptions()
 						end
 					},
 					disenchantingDealThreshold = {
-						order = 90,
+						order = 100,
 						type = "range",
 						width = "relative",
 						relWidth = 0.5,
@@ -212,7 +225,7 @@ function addon:GetOptions()
 						end,
 					},
 					prospectingDealThreshold = {
-						order = 100,
+						order = 110,
 						type = "range",
 						width = "relative",
 						relWidth = 0.5,
@@ -232,7 +245,7 @@ function addon:GetOptions()
 						hidden = isClassicEra or isForever,
 					},
 					millingDealThreshold = {
-						order = 110,
+						order = 120,
 						type = "range",
 						width = "relative",
 						relWidth = 0.5,
@@ -359,7 +372,7 @@ function addon:GetOptions()
 						order = 10,
 						type = "toggle",
 						width = "relative",
-						relWidth = 0.33,
+						relWidth = 1 / 3,
 						name = HIDE,
 						desc = L["Hide the minimap button."],
 						get = function()
@@ -379,7 +392,7 @@ function addon:GetOptions()
 						order = 20,
 						type = "toggle",
 						width = "relative",
-						relWidth = 0.33,
+						relWidth = 1 / 3,
 						name = LOCK,
 						desc = L["Lock the minimap button and prevent dragging."],
 						get = function()
@@ -404,7 +417,7 @@ function addon:GetOptions()
 						order = 30,
 						type = "toggle",
 						width = "relative",
-						relWidth = 0.33,
+						relWidth = 1 / 3,
 						name = L["Precise Lock"],
 						desc = L["When locked, snap the minimap button to an exact degree."],
 						get = function()
@@ -422,7 +435,7 @@ function addon:GetOptions()
 						order = 40,
 						type = "toggle",
 						width = "relative",
-						relWidth = 0.33,
+						relWidth = 1 / 3,
 						name = L["AddOn Compartment"],
 						desc = L["Show the minimap button in the addon compartment."],
 						hidden = function()

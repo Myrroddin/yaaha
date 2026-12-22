@@ -38,8 +38,7 @@ local COMM_PREFIX = "YAAHA1"
 local PROTOCOL_VERSION = 1
 local SYNC_DISTRIBUTION = "GUILD"
 local INITIAL_PULL_DELAY = 60
-local SECONDS_PER_DAY = addon.secondsPerDay
-local MAX_HISTORY_SECONDS = 60 * SECONDS_PER_DAY
+local MAX_HISTORY_SECONDS = addon.marketHistorySeconds
 local SALE_HISTORY_SECONDS = addon.saleHistorySeconds
 local playerFullName
 local BASE64_VARIANT = addon.base64Variant
@@ -58,6 +57,17 @@ local SYNC_MARKET_FIELDS = {
 	"minBuyout",
 }
 local COLLECTOR_KEYS = { "disenchantData", "millingData", "prospectData" }
+
+local function IsRecentObservation(observation, now, retainedSeconds)
+	if type(observation) ~= "table" then
+		return false
+	end
+	local age = addon:GetTimestampAge(observation.timestamp, now)
+	if not age or age >= retainedSeconds then
+		return false
+	end
+	return true, addon:GetObservationDay(observation.day, observation.timestamp)
+end
 local pendingPulls = {}
 local seenPulls = {}
 local syncSessionRevision = 0
@@ -273,12 +283,12 @@ local function GetSaleIDs(saleData)
 	local now = GetServerTime()
 	for index = 1, #(saleData.observations or {}) do
 		local observation = saleData.observations[index]
+		local recent = IsRecentObservation(observation, now, SALE_HISTORY_SECONDS)
 		if type(observation) == "table" and observation.privateSafe == true
 			and (observation.source == "seller" or observation.source == "buyer"
 				or observation.source == "failure")
 			and type(observation.syncID) == "string"
-			and type(observation.timestamp) == "number" and observation.timestamp <= now
-			and now - observation.timestamp < SALE_HISTORY_SECONDS then
+			and recent then
 			ids[observation.syncID] = true
 		end
 	end
@@ -297,7 +307,8 @@ local function BuildScopeSummary(scopeDB, realmSales, auctionHouseType)
 		historyNewest = 0,
 		historyTimestampTotal = 0,
 		historyValueTotal = 0,
-		lastScan = scopeDB.auctionStats.lastScan or 0,
+		lastScan = dataProcessing:IsRecentMarketTimestamp(scopeDB.auctionStats.lastScan, now)
+			and scopeDB.auctionStats.lastScan or 0,
 		saleCount = 0,
 		saleNewest = 0,
 		saleTrackingStarted = saleCollector:GetRealmSalesTrackingStarted(auctionHouseType),
@@ -306,7 +317,7 @@ local function BuildScopeSummary(scopeDB, realmSales, auctionHouseType)
 		snapshotTotal = 0,
 	}
 	for itemID, itemData in pairs(scopeDB.auctionDB) do
-		if itemData.lastScan then
+		if itemData.lastScan and dataProcessing:IsRecentMarketTimestamp(itemData.lastScan, now) then
 			summary.snapshotCount = summary.snapshotCount + 1
 			summary.snapshotTotal = summary.snapshotTotal + itemID + itemData.lastScan
 				+ (itemData.currentMarketValue or 0) + (itemData.minBid or 0)
@@ -315,8 +326,8 @@ local function BuildScopeSummary(scopeDB, realmSales, auctionHouseType)
 		end
 		for index = 1, #(itemData.history or {}) do
 			local observation = itemData.history[index]
-			if observation.timestamp and observation.value and observation.timestamp <= now
-				and now - observation.timestamp < MAX_HISTORY_SECONDS then
+			local recent = IsRecentObservation(observation, now, MAX_HISTORY_SECONDS)
+			if recent and observation.timestamp and observation.value then
 				summary.historyCount = summary.historyCount + 1
 				summary.historyNewest = max(summary.historyNewest, observation.timestamp)
 				summary.historyTimestampTotal = summary.historyTimestampTotal
@@ -328,10 +339,10 @@ local function BuildScopeSummary(scopeDB, realmSales, auctionHouseType)
 	for itemID, saleData in pairs(realmSales) do
 		for index = 1, #(saleData.observations or {}) do
 			local observation = saleData.observations[index]
+			local recent = IsRecentObservation(observation, now, SALE_HISTORY_SECONDS)
 			if type(observation) == "table" and observation.privateSafe == true
 				and observation.timestamp
-				and observation.timestamp <= now
-				and now - observation.timestamp < SALE_HISTORY_SECONDS then
+				and recent then
 				summary.saleCount = summary.saleCount + 1
 				summary.saleNewest = max(summary.saleNewest, observation.timestamp)
 				summary.saleTotal = summary.saleTotal + itemID + observation.timestamp
@@ -422,22 +433,25 @@ end
 
 local function CopyMarketSnapshot(itemData, fullHistory)
 	local delta = { history = {} }
-	for index = 1, #SYNC_MARKET_FIELDS do
-		local field = SYNC_MARKET_FIELDS[index]
-		delta[field] = itemData[field]
+	local now = GetServerTime()
+	if dataProcessing:IsRecentMarketTimestamp(itemData.lastScan, now) then
+		for index = 1, #SYNC_MARKET_FIELDS do
+			local field = SYNC_MARKET_FIELDS[index]
+			delta[field] = itemData[field]
+		end
 	end
 	-- Rolling values are deterministic products of retained scan history. A full
 	-- reconciliation shares every valid observation; routine scan pushes carry only
 	-- the new observation so ordinary updates remain small.
-	local now = GetServerTime()
 	for index = 1, #(itemData.history or {}) do
 		local observation = itemData.history[index]
+		local recent, day = IsRecentObservation(observation, now, MAX_HISTORY_SECONDS)
 		if type(observation) == "table" and type(observation.timestamp) == "number"
 			and type(observation.value) == "number" and observation.value > 0
-			and observation.timestamp <= now
-			and now - observation.timestamp < MAX_HISTORY_SECONDS
+			and recent
 			and (fullHistory or observation.timestamp == itemData.lastScan) then
 			delta.history[#delta.history + 1] = {
+				day = day,
 				timestamp = observation.timestamp,
 				value = observation.value,
 			}
@@ -445,7 +459,7 @@ local function CopyMarketSnapshot(itemData, fullHistory)
 	end
 	-- An item missing from the latest scan has no current snapshot, but its rolling
 	-- history remains useful until the final 60-day observation expires.
-	if itemData.lastScan or (fullHistory and #delta.history > 0) then
+	if delta.lastScan or (fullHistory and #delta.history > 0) then
 		return delta
 	end
 end
@@ -455,16 +469,17 @@ local function CopySaleDelta(saleData, wantedIDs)
 	local now = GetServerTime()
 	for index = 1, #(saleData.observations or {}) do
 		local observation = saleData.observations[index]
+		local recent, day = IsRecentObservation(observation, now, SALE_HISTORY_SECONDS)
 		if type(observation) == "table" and observation.privateSafe == true
 			and (observation.source == "seller" or observation.source == "buyer"
 				or observation.source == "failure")
 			and observation.syncID
 			and wantedIDs[observation.syncID]
-			and observation.timestamp <= now
-			and now - observation.timestamp < SALE_HISTORY_SECONDS then
+			and recent then
 			observations[#observations + 1] = {
 				attempted = observation.attempted,
 				auctionID = observation.auctionID,
+				day = day,
 				matchKey = observation.matchKey,
 				privateSafe = true,
 				resolutionKey = observation.resolutionKey,
@@ -502,7 +517,8 @@ local function BuildPush(scopeFilter, fullHistory, includeCollectors)
 					sales[itemID] = delta
 				end
 			end
-			local stats = StatsSignature(scopeDB.auctionStats) and scopeDB.auctionStats or nil
+			local stats = dataProcessing:IsRecentMarketTimestamp(scopeDB.auctionStats.lastScan)
+				and scopeDB.auctionStats or nil
 			-- A pushed snapshot may relay separately stored market data, but its
 			-- stable auction-house key preserves the client's actual market boundary.
 			if next(market) or next(sales) or stats then
@@ -522,6 +538,8 @@ local function BuildPush(scopeFilter, fullHistory, includeCollectors)
 end
 
 local function MergeSaleObservation(realmSales, itemID, incoming)
+	local now = GetServerTime()
+	local recent, day = IsRecentObservation(incoming, now, SALE_HISTORY_SECONDS)
 	if type(incoming) ~= "table" or type(incoming.syncID) ~= "string"
 		or incoming.privateSafe ~= true
 		or type(incoming.timestamp) ~= "number"
@@ -541,8 +559,7 @@ local function MergeSaleObservation(realmSales, itemID, incoming)
 			or incoming.sold ~= 0 or incoming.totalSaleValue ~= 0)
 		or incoming.source ~= "failure" and (incoming.attempted <= 0
 			or incoming.sold <= 0 or incoming.totalSaleValue <= 0)
-		or incoming.totalSaleValue < 0 or incoming.timestamp > GetServerTime()
-		or GetServerTime() - incoming.timestamp >= SALE_HISTORY_SECONDS then
+		or incoming.totalSaleValue < 0 or not recent then
 		return false
 	end
 	local data = realmSales[itemID]
@@ -550,12 +567,9 @@ local function MergeSaleObservation(realmSales, itemID, incoming)
 		data = { observations = {} }
 		realmSales[itemID] = data
 	end
-	local now = GetServerTime()
 	for index = #data.observations, 1, -1 do
 		local observation = data.observations[index]
-		if type(observation) ~= "table" or type(observation.timestamp) ~= "number"
-			or observation.timestamp > now
-			or now - observation.timestamp >= SALE_HISTORY_SECONDS then
+		if not IsRecentObservation(observation, now, SALE_HISTORY_SECONDS) then
 			tableRemove(data.observations, index)
 		elseif observation.syncID == incoming.syncID then
 			return false
@@ -564,6 +578,7 @@ local function MergeSaleObservation(realmSales, itemID, incoming)
 	data.observations[#data.observations + 1] = {
 		attempted = incoming.attempted,
 		auctionID = incoming.auctionID,
+		day = day,
 		matchKey = incoming.matchKey,
 		privateSafe = true,
 		resolutionKey = incoming.resolutionKey,
@@ -624,7 +639,7 @@ local function MergeDelta(delta)
 				and type(incomingStats.totalListings) == "number" and type(incomingStats.totalItems) == "number"
 				and incomingStats.lastScan >= 0 and incomingStats.totalListings >= 0
 				and incomingStats.totalItems >= 0
-				and incomingStats.lastScan <= GetServerTime()
+				and dataProcessing:IsRecentMarketTimestamp(incomingStats.lastScan)
 				and (incomingStats.lastScan > ((scopeDB.auctionStats or {}).lastScan or 0)
 					or incomingStats.lastScan == ((scopeDB.auctionStats or {}).lastScan or 0)
 					and StatsSignature(incomingStats) > (StatsSignature(scopeDB.auctionStats) or "")) then

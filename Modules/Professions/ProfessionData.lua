@@ -26,7 +26,6 @@ local CONSUMABLE_CLASS = 0
 local ELIXIR_SUBCLASS = 2
 local FLASK_SUBCLASS = 3
 local POTION_SUBCLASS = 1
-local MATERIAL_MARKET_VALUE_FIELD = "currentMarketValue"
 local ITEM_BIND_ON_ACQUIRE = Enum.ItemBind.OnAcquire
 local ITEM_BIND_QUEST = Enum.ItemBind.Quest
 local COPPER_PER_GOLD = 10000
@@ -155,6 +154,7 @@ function module:GetActiveAlchemyMastery()
 	end
 end
 
+---@param itemID number? Recipe output data may still be loading.
 function module:GetAlchemyRecipeData(itemID, isTransmutation)
 	if not itemID then
 		return nil, nil, false
@@ -340,11 +340,7 @@ local function BuildRecipeIndex(currentCharacterOnly, outputItemID)
 end
 
 local function GetMaterialMarketValue(auctionDB, itemID)
-	local data = auctionDB and auctionDB[itemID]
-	local value = addon:GetCurrentMarketValue(data)
-	if value then
-		return value, MATERIAL_MARKET_VALUE_FIELD
-	end
+	return addon:GetFirstMarketValue(auctionDB and auctionDB[itemID])
 end
 
 local function GetSoulboundFallback(itemID)
@@ -552,7 +548,7 @@ function Calculator:GetRecipeCost(entry)
 	return result
 end
 
-function Calculator:GetCurrentMarketValue(itemID)
+function Calculator:GetFirstMarketValue(itemID)
 	return GetMaterialMarketValue(self.auctionDB, itemID)
 end
 
@@ -577,49 +573,45 @@ function Calculator:GetItemCost(itemID)
 		return result
 	end
 
-	-- A known unlimited NPC supply is dependable and authoritative. Auction
-	-- listings do not guarantee the same availability and must not undercut it.
 	local best = Consider(nil, addon.db.global.vendorBuyPrices[itemID], "vendor")
-	if not best then
-		local marketValue, marketSource = GetMaterialMarketValue(self.auctionDB, itemID)
-		best = Consider(best, marketValue, "market", marketSource)
+	local marketValue, marketSource = GetMaterialMarketValue(self.auctionDB, itemID)
+	best = Consider(best, marketValue, "market", marketSource)
 
-		-- Conversion prices deliberately use the source material's current market
-		-- value, keeping conversion and crafting as independent minimum candidates.
-		local conversions = convertData:GetConversions(itemID)
-		if conversions then
-			local conversionTotal = 0
-			local conversionCount = 0
-			local conversionDetail
-			for sourceItemID, quantity in pairs(conversions) do
-				local sourceValue, sourceField = GetMaterialMarketValue(self.auctionDB, sourceItemID)
-				if sourceValue then
-					local pathValue = addon:RoundMoney(sourceValue * quantity)
-					conversionTotal = conversionTotal + pathValue
-					conversionCount = conversionCount + 1
-					conversionDetail = {
-						itemID = sourceItemID,
-						quantity = quantity,
-						priceSource = sourceField,
-					}
-				end
-			end
-			if conversionCount > 0 then
-				-- Average interchangeable conversion paths first, then compare that
-				-- stable candidate with the broader material-acquisition methods.
-				best = Consider(best, conversionTotal / conversionCount, "convert",
-					conversionCount == 1 and conversionDetail or nil)
+	-- Value each conversion input at its first positive market price so crafting
+	-- and conversions stay independent acquisition paths.
+	local conversions = convertData:GetConversions(itemID)
+	if conversions then
+		local conversionTotal = 0
+		local conversionCount = 0
+		local conversionDetail
+		for sourceItemID, quantity in pairs(conversions) do
+			local sourceValue, sourceField = GetMaterialMarketValue(self.auctionDB, sourceItemID)
+			if sourceValue then
+				local pathValue = addon:RoundMoney(sourceValue * quantity)
+				conversionTotal = conversionTotal + pathValue
+				conversionCount = conversionCount + 1
+				conversionDetail = {
+					itemID = sourceItemID,
+					quantity = quantity,
+					priceSource = sourceField,
+				}
 			end
 		end
+		if conversionCount > 0 then
+			-- Average interchangeable conversion paths before comparing their cost
+			-- with the other acquisition methods.
+			best = Consider(best, conversionTotal / conversionCount, "convert",
+				conversionCount == 1 and conversionDetail or nil)
+		end
+	end
 
-		local outputRecipes = self.recipesByOutput[itemID] or EMPTY_TABLE
-		local hasFreshRecipe = HasFreshRecipe(outputRecipes)
-		for index = 1, #outputRecipes do
-			local entry = outputRecipes[index]
-			if not hasFreshRecipe or not entry.stale then
-				local recipe = self:GetRecipeCost(entry)
-				best = Consider(best, recipe and recipe.value, "crafting", recipe)
-			end
+	local outputRecipes = self.recipesByOutput[itemID] or EMPTY_TABLE
+	local hasFreshRecipe = HasFreshRecipe(outputRecipes)
+	for index = 1, #outputRecipes do
+		local entry = outputRecipes[index]
+		if not hasFreshRecipe or not entry.stale then
+			local recipe = self:GetRecipeCost(entry)
+			best = Consider(best, recipe and recipe.value, "crafting", recipe)
 		end
 	end
 	-- A vendor-sell estimate is deliberately limited to soulbound reagents and
@@ -681,6 +673,9 @@ local function Calculate(auctionDB, currentCharacterOnly, outputItemID, allowAlc
 end
 
 function module:IsItemKnown(itemID, currentCharacterOnly)
+	if not itemID then
+		return false
+	end
 	local _, recipesByOutput = BuildRecipeIndex(currentCharacterOnly, itemID)
 	return recipesByOutput[itemID] ~= nil
 end

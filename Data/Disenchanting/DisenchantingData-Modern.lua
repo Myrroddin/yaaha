@@ -1,12 +1,14 @@
 -- Defines independent Mists and Standard disenchanting baselines.
 --
--- The source ranges are transposed from TradeSkillMaster 4.15.6. Standard
+-- The source ranges are transposed from TradeSkillMaster 4.15.7. Standard
 -- ranges include the source expansion so repeated item-level squishes cannot
 -- select materials from the wrong expansion. Dragonflight values are broad
 -- averages; later expansions remain unavailable until defensible static
 -- probabilities exist. Dragonflight-and-later specialization traits can alter
 -- output quality, quantity, and bonus-material chances for the current
 -- character; those bonuses must not be folded into this universal baseline.
+-- The Wrath rare-weapon range at item level 35 and above uses TSM's specific
+-- 100% Dream Shard result without also retaining its overlapping 15% catch-all.
 -- https://blog.tradeskillmaster.com/4-13-dragonflight/
 -- https://www.wowhead.com/profession-traits/enchanting
 -- https://www.wowhead.com/guide/the-war-within/professions/enchanting-specialization
@@ -579,7 +581,7 @@ elseif isStandard then
 		Result(34053, 0.8500, 1, 2, 0.8800),
 	}, 2)
 	RegisterRange(2, 3, 35, 999, 0, {
-		Result(34052, 0.1500, 1, 1, 0.1500),
+		Result(34052, 1.0000, 1, 2, 1.0500),
 	}, 2)
 	RegisterRange(2, 3, 2, 36, 0, {
 		Result(52720, 1.0000, 1, 2, 1.0300),

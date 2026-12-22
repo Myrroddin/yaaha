@@ -2,22 +2,26 @@
 -- rounding rules, and money formatting.
 
 local abs = math.abs
+local C_AuctionHouse = C_AuctionHouse
 local C_AutoComplete = C_AutoComplete
+local C_DateAndTime = C_DateAndTime
 local COPPER_AMOUNT_SYMBOL = COPPER_AMOUNT_SYMBOL
 local COPPER_AMOUNT_TEXTURE = COPPER_AMOUNT_TEXTURE
 local DECIMAL_SEPERATOR = DECIMAL_SEPERATOR or "."
 local Enum = Enum
-local floor = math.floor
 local FACTION_ALLIANCE = FACTION_ALLIANCE
 local FACTION_HORDE = FACTION_HORDE
+local floor = math.floor
 local format = string.format
 local FormatLargeNumber = FormatLargeNumber
 local GetGuildInfo = GetGuildInfo
 local GetNormalizedRealmName = GetNormalizedRealmName
 local GetServerTime = GetServerTime
-local GetUnitName = GetUnitName
 local GOLD_AMOUNT_SYMBOL = GOLD_AMOUNT_SYMBOL
 local GOLD_AMOUNT_TEXTURE = GOLD_AMOUNT_TEXTURE
+local IsInGuild = IsInGuild
+local IsPlayerNeutral = IsPlayerNeutral
+local issecretvalue = issecretvalue
 local LE_GAME_ERR_AUCTION_BID_OWN = LE_GAME_ERR_AUCTION_BID_OWN
 local LE_GAME_ERR_AUCTION_DATABASE_ERROR = LE_GAME_ERR_AUCTION_DATABASE_ERROR
 local LE_GAME_ERR_AUCTION_HIGHER_BID = LE_GAME_ERR_AUCTION_HIGHER_BID
@@ -25,26 +29,24 @@ local LE_GAME_ERR_ITEM_MAX_COUNT = LE_GAME_ERR_ITEM_MAX_COUNT
 local LE_GAME_ERR_ITEM_NOT_FOUND = LE_GAME_ERR_ITEM_NOT_FOUND
 local LE_GAME_ERR_NOT_ENOUGH_MONEY = LE_GAME_ERR_NOT_ENOUGH_MONEY
 local LibStub = LibStub
-local IsInGuild = IsInGuild
-local IsPlayerNeutral = IsPlayerNeutral
-local issecretvalue = issecretvalue
 local NameUtil = NameUtil
 local pcall = pcall
 local random = math.random
 local rawset = rawset
-local sort = table.sort
 local SILVER_AMOUNT_SYMBOL = SILVER_AMOUNT_SYMBOL
 local SILVER_AMOUNT_TEXTURE = SILVER_AMOUNT_TEXTURE
-local stringMatch = string.match
+local sort = table.sort
 local stringGsub = string.gsub
 local stringLower = string.lower
+local stringMatch = string.match
 local stringSub = string.sub
 local tableConcat = table.concat
 local tonumber = tonumber
 local type = type
 local UnitFactionGroup = UnitFactionGroup
-local UnitFullName = UnitFullName
 local UnitGUID = UnitGUID
+local UnitNameUnmodified = UnitNameUnmodified or UnitFullName
+local UNKNOWNOBJECT = UNKNOWNOBJECT
 local WOW_PROJECT_BURNING_CRUSADE_CLASSIC = WOW_PROJECT_BURNING_CRUSADE_CLASSIC
 local WOW_PROJECT_CAMELOT = WOW_PROJECT_CAMELOT
 local WOW_PROJECT_CLASSIC = WOW_PROJECT_CLASSIC
@@ -57,6 +59,7 @@ local WOW_PROJECT_WRATH_CLASSIC = WOW_PROJECT_WRATH_CLASSIC
 ---@field auctionDB AceDBObject-3.0!
 ---@field db AceDBObject-3.0!
 ---@field FireAPIEvent fun(self: YAAHA, event: string, ...)
+---@field GetFirstMarketValue fun(self: YAAHA, data: table?): number?, string?
 ---@field GetOptions fun(self: YAAHA): table
 ---@field GetSyncSourceID fun(self: YAAHA): string
 ---@field guildName? string
@@ -79,11 +82,18 @@ local isForever = addon.isForever
 local isMists = addon.isMists
 local isStandard = addon.isStandard
 addon.usesSharedAuctionHouse = isStandard or isMists
--- Do not infer this by probing C_AuctionHouse.SupportsCopperValues. Extracted
--- Classic Era files document and call that API, but their TOCs exclude Era and
--- the C_AuctionHouse namespace does not exist in the running Era client. Mists
--- and Standard use silver; the other supported clients retain copper prices.
-addon.auctionHouseMinimumPrice = addon.usesSharedAuctionHouse and 100 or 1
+-- Modern clients expose the authoritative price granularity at runtime. Guard
+-- the probe because extracted Era files document the namespace even though the
+-- running Era client does not provide it. The fallback reflects current client
+-- rules: Standard uses silver, while every other supported client uses copper.
+local auctionHouseMinimumPrice = isStandard and 100 or 1
+if (isForever or isMists or isStandard) and C_AuctionHouse and C_AuctionHouse.SupportsCopperValues then
+	local succeeded, supportsCopper = pcall(C_AuctionHouse.SupportsCopperValues)
+	if succeeded and not issecretvalue(supportsCopper) then
+		auctionHouseMinimumPrice = supportsCopper and 1 or 100
+	end
+end
+addon.auctionHouseMinimumPrice = auctionHouseMinimumPrice
 addon.alchemySkillLineID = 171
 addon.base64Variant = Enum.Base64Variant.StandardUrlSafe
 addon.compressionMethod = Enum.CompressionMethod.Zlib
@@ -91,8 +101,35 @@ addon.marketHistoryDays = 60
 addon.negativeNumberColor = "|cffff2020"
 addon.positiveNumberColor = "|cff20ff20"
 addon.secondsPerDay = 24 * 60 * 60
+addon.marketHistorySeconds = addon.marketHistoryDays * addon.secondsPerDay
 addon.saleHistoryDays = 60
 addon.saleHistorySeconds = addon.saleHistoryDays * addon.secondsPerDay
+
+function addon:GetTimestampAge(timestamp, now)
+	if type(timestamp) ~= "number" or timestamp ~= timestamp
+		or timestamp <= 0 or timestamp > now then
+		return
+	end
+	return now - timestamp
+end
+
+-- Analytics use the realm's calendar date rather than a moving 24-hour window.
+-- Storing the day alongside new observations also keeps their original boundary
+-- stable if the realm later enters or leaves daylight saving time.
+function addon:GetServerDay(timestamp)
+	local now = GetServerTime()
+	local serverLocalNow = C_DateAndTime and C_DateAndTime.GetServerTimeLocal
+		and C_DateAndTime.GetServerTimeLocal() or now
+	timestamp = timestamp or now
+	if type(timestamp) ~= "number" then
+		return
+	end
+	return floor((timestamp + serverLocalNow - now) / self.secondsPerDay)
+end
+
+function addon:GetObservationDay(day, timestamp)
+	return type(day) == "number" and floor(day) or self:GetServerDay(timestamp)
+end
 
 function addon:RefreshPlayerFaction()
 	self.playerFaction, self.localizedPlayerFaction = UnitFactionGroup("player")
@@ -125,14 +162,6 @@ local LibDBIcon = LibStub("LibDBIcon-1.0")
 local L = LibStub("AceLocale-3.0"):GetLocale("YAAHA")
 
 local BROKER_ICON = "Interface\\Icons\\INV_Misc_Coin_01"
-local MARKET_VALUE_FIELDS = {
-	"currentMarketValue",
-	"midweekMarketValue",
-	"weeklyMarketValue",
-	"biweeklyMarketValue",
-	"monthlyMarketValue",
-	"bimonthlyMarketValue",
-}
 
 local function NormalizeNumDecimals(value)
 	value = tonumber(value)
@@ -199,6 +228,7 @@ local defaults = {
 			["*"] = true,
 		},
 		prospectingDealThreshold = 0.5,
+		showPruningMessage = true,
 		syncData = true,
 		trendDisplay = "percent",
 		tooltip = {
@@ -371,24 +401,6 @@ function addon:RoundMoney(copper, auctionPrice)
 	return isNegative and -rounded or rounded
 end
 
-function addon:GetFirstMarketValue(data)
-	if not data then
-		return
-	end
-	for index = 1, #MARKET_VALUE_FIELDS do
-		local field = MARKET_VALUE_FIELDS[index]
-		local value = data[field]
-		if value and value > 0 then
-			return value, field
-		end
-	end
-end
-
-function addon:GetCurrentMarketValue(data)
-	local value = data and data.currentMarketValue
-	return value and value > 0 and value or nil
-end
-
 function addon:GetItemID(link)
 	if issecretvalue(link) then
 		return
@@ -550,15 +562,25 @@ function addon:NormalizeCharacterName(name, secondName)
 	return realmName and realmName ~= "" and name .. "-" .. realmName or nil
 end
 
+local function ReadUnitName(unit)
+	-- Blizzard can temporarily change the display name or restrict both parts of
+	-- the identity. Cache the underlying character name only when available.
+	local name, secondName = UnitNameUnmodified(unit)
+	if issecretvalue(name) or issecretvalue(secondName) or not name
+		or name == "" or name == UNKNOWNOBJECT then
+		return nil, nil
+	end
+	return name, secondName
+end
+
 function addon:GetPlayerIdentity()
 	if not playerFullName then
-		playerName, playerSecondName = UnitFullName("player")
-		if issecretvalue(playerName) or issecretvalue(playerSecondName) then
-			playerName, playerSecondName = nil, nil
+		playerName, playerSecondName = ReadUnitName("player")
+		if not playerName then
 			return
 		end
-		if not isForever then
-			playerSecondName = playerSecondName or GetNormalizedRealmName()
+		if not isForever and (not playerSecondName or playerSecondName == "") then
+			playerSecondName = GetNormalizedRealmName()
 		end
 		playerFullName = self:NormalizeCharacterName(playerName, playerSecondName)
 	end
@@ -566,8 +588,8 @@ function addon:GetPlayerIdentity()
 end
 
 function addon:GetUnitCharacterName(unit)
-	local name = GetUnitName(unit, true)
-	return self:NormalizeCharacterName(name)
+	local name, secondName = ReadUnitName(unit)
+	return self:NormalizeCharacterName(name, secondName)
 end
 
 function addon:GetUnitGUID(unit)
@@ -591,6 +613,16 @@ function addon:IsVendorDealProfitable(cost, value)
 	return self.db.profile.includeBreakEvenVendorDeals and cost <= value or cost < value
 end
 
+function addon:IsVendorBidEligible(bidCost, buyoutCost, value)
+	if not self:IsVendorDealProfitable(bidCost, value) then
+		return false
+	end
+	-- When break-even deals are enabled, prefer an equally good or better
+	-- immediate buyout over waiting on a bid which can return no profit.
+	return bidCost ~= value or not self:IsVendorDealProfitable(buyoutCost, value)
+end
+
+---@param value number? Missing material prices leave the expected value unknown.
 function addon:IsBreakdownDeal(cost, value, threshold)
 	if not cost or cost <= 0 or not value or value <= 0 then
 		return false

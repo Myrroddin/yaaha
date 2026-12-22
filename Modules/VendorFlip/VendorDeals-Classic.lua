@@ -21,7 +21,6 @@ local LibStub = LibStub
 local pairs = pairs
 local PlaceAuctionBid = PlaceAuctionBid
 local QueryAuctionItems = QueryAuctionItems
-local RENOWN_LEVEL_UP_SKIP_BUTTON = RENOWN_LEVEL_UP_SKIP_BUTTON
 local sort = table.sort
 local StaticPopupDialogs = StaticPopupDialogs
 local StaticPopup_Hide = StaticPopup_Hide
@@ -87,7 +86,8 @@ local function GetVendorCacheCounts()
 				local vendorReturn = vendorData.vendorSell * auction.count
 				local bid = auction.unitBid and floor(auction.unitBid * auction.count + 0.5)
 				local buyout = auction.unitBuyout and floor(auction.unitBuyout * auction.count + 0.5)
-				if addon:IsVendorDealProfitable(bid, vendorReturn) or addon:IsVendorDealProfitable(buyout, vendorReturn) then
+				if addon:IsVendorBidEligible(bid, buyout, vendorReturn)
+					or addon:IsVendorDealProfitable(buyout, vendorReturn) then
 					itemListings = itemListings + (auction.numAuctions or 1)
 				end
 			end
@@ -324,7 +324,7 @@ local function RevalidateCandidate(candidate, action)
 		-- At the buyout price, PlaceAuctionBid buys the listing instead of placing
 		-- a conventional bid, so that action belongs exclusively to Buyout.
 		if (listing.buyout > 0 and listing.payableBid >= listing.buyout)
-			or not addon:IsVendorDealProfitable(listing.payableBid, vendorReturn) then
+			or not addon:IsVendorBidEligible(listing.payableBid, listing.buyout, vendorReturn) then
 			return
 		end
 		return listing, listing.payableBid
@@ -400,9 +400,9 @@ local function ShowCandidate(listing)
 	end
 
 	local vendorReturn = currentRequest.vendorSell * listing.count
-	local canBid = (listing.buyout <= 0 or listing.payableBid < listing.buyout)
-		and addon:IsVendorDealProfitable(listing.payableBid, vendorReturn)
 	local canBuy = listing.buyout > 0 and addon:IsVendorDealProfitable(listing.buyout, vendorReturn)
+	local canBid = (listing.buyout <= 0 or listing.payableBid < listing.buyout)
+		and addon:IsVendorBidEligible(listing.payableBid, listing.buyout, vendorReturn)
 	if not canBid and not canBuy then
 		return false
 	end
@@ -529,7 +529,7 @@ local function BuildQueue(vendorList, scope)
 			local bid = auction.unitBid and floor(auction.unitBid * auction.count + 0.5) or nil
 			local buyout = auction.unitBuyout and floor(auction.unitBuyout * auction.count + 0.5) or 0
 			local bestProfit
-			if addon:IsVendorDealProfitable(bid, vendorReturn) then
+			if addon:IsVendorBidEligible(bid, buyout, vendorReturn) then
 				bestProfit = vendorReturn - bid
 			end
 			if addon:IsVendorDealProfitable(buyout, vendorReturn)
@@ -689,7 +689,7 @@ StaticPopupDialogs[POPUP_NAME] = {
 	text = "%s",
 	button1 = BID,
 	button2 = BUYOUT,
-	button3 = RENOWN_LEVEL_UP_SKIP_BUTTON,
+	button3 = L["Skip"],
 	selectCallbackByIndex = true,
 	OnButton1 = function(_, data)
 		module:ActOnCandidate("bid", data)

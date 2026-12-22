@@ -6,7 +6,6 @@ local AUCTION_MINIMUM_PRICE
 local BUYOUT = BUYOUT
 local C_AuctionHouse = C_AuctionHouse
 local C_Item = C_Item
-local CANCEL = CANCEL
 local CreateFrame = CreateFrame
 local ERR_NOT_ENOUGH_MONEY = ERR_NOT_ENOUGH_MONEY
 local floor = math.floor
@@ -18,7 +17,6 @@ local LibStub = LibStub
 local max = math.max
 local min = math.min
 local pairs = pairs
-local RENOWN_LEVEL_UP_SKIP_BUTTON = RENOWN_LEVEL_UP_SKIP_BUTTON
 local sort = table.sort
 local StaticPopupDialogs = StaticPopupDialogs
 local StaticPopup_Hide = StaticPopup_Hide
@@ -788,7 +786,7 @@ end
 StaticPopupDialogs[ITEM_POPUP_NAME] = {
 	text = "%s",
 	button1 = BUYOUT,
-	button2 = RENOWN_LEVEL_UP_SKIP_BUTTON,
+	button2 = L["Skip"],
 	OnAccept = function(_, data)
 		module:BuyItemCandidate(data)
 	end,
@@ -803,7 +801,7 @@ StaticPopupDialogs[ITEM_POPUP_NAME] = {
 StaticPopupDialogs[COMMODITY_POPUP_NAME] = {
 	text = "%s",
 	button1 = AUCTION_HOUSE_BUY_BUTTON,
-	button2 = RENOWN_LEVEL_UP_SKIP_BUTTON,
+	button2 = L["Skip"],
 	selectCallbackByIndex = true,
 	hasEditBox = true,
 	maxLetters = 10,
@@ -862,7 +860,7 @@ StaticPopupDialogs[COMMODITY_POPUP_NAME] = {
 StaticPopupDialogs[COMMODITY_QUOTE_POPUP_NAME] = {
 	text = "%s",
 	button1 = AUCTION_HOUSE_BUY_BUTTON,
-	button2 = CANCEL,
+	button2 = L["Skip"],
 	selectCallbackByIndex = true,
 	OnButton1 = function(_, data)
 		module:ConfirmCommodityPurchase(data)

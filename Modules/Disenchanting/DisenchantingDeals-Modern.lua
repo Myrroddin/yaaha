@@ -12,7 +12,6 @@ local GetTime = GetTime
 local ipairs = ipairs
 local LibStub = LibStub
 local pairs = pairs
-local RENOWN_LEVEL_UP_SKIP_BUTTON = RENOWN_LEVEL_UP_SKIP_BUTTON
 local sort = table.sort
 local StaticPopupDialogs = StaticPopupDialogs
 local StaticPopup_Hide = StaticPopup_Hide
@@ -258,7 +257,7 @@ local function ShowCandidate(result)
 	end
 	local buyout = result.buyoutAmount
 	local expectedValue = GetExpectedValue(currentRequest.itemID)
-	if not buyout or buyout < AUCTION_MINIMUM_PRICE
+	if not expectedValue or not buyout or buyout < AUCTION_MINIMUM_PRICE
 		or not IsDisenchantingDeal(buyout, expectedValue) then
 		return false
 	end
@@ -485,7 +484,7 @@ end
 StaticPopupDialogs[POPUP_NAME] = {
 	text = "%s",
 	button1 = BUYOUT,
-	button2 = RENOWN_LEVEL_UP_SKIP_BUTTON,
+	button2 = L["Skip"],
 	OnAccept = AcceptPopup,
 	OnCancel = CancelPopup,
 	timeout = 0,

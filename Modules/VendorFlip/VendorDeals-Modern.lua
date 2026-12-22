@@ -3,7 +3,6 @@
 
 local BID = BID
 local BUYOUT = BUYOUT
-local CANCEL = CANCEL
 local AUCTION_HOUSE_BUY_BUTTON = AUCTION_HOUSE_BUY_BUTTON
 local C_AuctionHouse = C_AuctionHouse
 local C_Item = C_Item
@@ -19,7 +18,6 @@ local LibStub = LibStub
 local max = math.max
 local min = math.min
 local pairs = pairs
-local RENOWN_LEVEL_UP_SKIP_BUTTON = RENOWN_LEVEL_UP_SKIP_BUTTON
 local sort = table.sort
 local StaticPopupDialogs = StaticPopupDialogs
 local StaticPopup_Hide = StaticPopup_Hide
@@ -97,7 +95,7 @@ local function GetVendorCacheCounts()
 				local bid = auction.unitBid and floor(auction.unitBid * auction.count + 0.5)
 				local buyout = auction.unitBuyout and floor(auction.unitBuyout * auction.count + 0.5)
 				local profitableBid = bid and bid >= AUCTION_MINIMUM_PRICE
-					and addon:IsVendorDealProfitable(bid, vendorReturn)
+					and addon:IsVendorBidEligible(bid, buyout, vendorReturn)
 				local profitableBuyout = buyout and buyout >= AUCTION_MINIMUM_PRICE
 					and addon:IsVendorDealProfitable(buyout, vendorReturn)
 				if profitableBid or profitableBuyout then
@@ -230,7 +228,8 @@ local function BuildQueue(vendorList)
 			local vendorReturn = vendorData.vendorSell * auction.count
 			local bid = auction.unitBid and floor(auction.unitBid * auction.count + 0.5)
 			local buyout = auction.unitBuyout and floor(auction.unitBuyout * auction.count + 0.5)
-			if bid and bid >= AUCTION_MINIMUM_PRICE and addon:IsVendorDealProfitable(bid, vendorReturn) then
+			if bid and bid >= AUCTION_MINIMUM_PRICE
+				and addon:IsVendorBidEligible(bid, buyout, vendorReturn) then
 				bestProfit = max(bestProfit or 0, vendorReturn - bid)
 			end
 			if buyout and buyout >= AUCTION_MINIMUM_PRICE
@@ -361,7 +360,7 @@ local function RevalidateItemCandidate(candidate, action)
 		-- Classic bid increment added a second time.
 		if not minBid or minBid < AUCTION_MINIMUM_PRICE
 			or buyout and minBid >= buyout
-			or not addon:IsVendorDealProfitable(minBid, candidate.vendorSell) then
+			or not addon:IsVendorBidEligible(minBid, buyout, candidate.vendorSell) then
 			return
 		end
 		return result, minBid
@@ -378,11 +377,11 @@ local function ShowItemCandidate(result)
 	local minBid = result.minBid
 	local buyout = result.buyoutAmount
 	local vendorReturn = currentRequest.vendorSell
-	local canBid = minBid and minBid >= AUCTION_MINIMUM_PRICE
-		and (not buyout or minBid < buyout)
-		and addon:IsVendorDealProfitable(minBid, vendorReturn) or false
 	local canBuy = buyout and buyout >= AUCTION_MINIMUM_PRICE
 		and addon:IsVendorDealProfitable(buyout, vendorReturn) or false
+	local canBid = minBid and minBid >= AUCTION_MINIMUM_PRICE
+		and (not buyout or minBid < buyout)
+		and addon:IsVendorBidEligible(minBid, buyout, vendorReturn) or false
 	if not canBid and not canBuy then
 		return false
 	end
@@ -755,7 +754,7 @@ StaticPopupDialogs[ITEM_POPUP_NAME] = {
 	text = "%s",
 	button1 = BID,
 	button2 = BUYOUT,
-	button3 = RENOWN_LEVEL_UP_SKIP_BUTTON,
+	button3 = L["Skip"],
 	selectCallbackByIndex = true,
 	OnButton1 = function(_, data)
 		module:ActOnItemCandidate("bid", data)
@@ -780,7 +779,7 @@ StaticPopupDialogs[ITEM_POPUP_NAME] = {
 StaticPopupDialogs[COMMODITY_POPUP_NAME] = {
 	text = "%s",
 	button1 = AUCTION_HOUSE_BUY_BUTTON,
-	button2 = RENOWN_LEVEL_UP_SKIP_BUTTON,
+	button2 = L["Skip"],
 	selectCallbackByIndex = true,
 	hasEditBox = true,
 	maxLetters = 10,
@@ -839,7 +838,7 @@ StaticPopupDialogs[COMMODITY_POPUP_NAME] = {
 StaticPopupDialogs[COMMODITY_QUOTE_POPUP_NAME] = {
 	text = "%s",
 	button1 = AUCTION_HOUSE_BUY_BUTTON,
-	button2 = CANCEL,
+	button2 = L["Skip"],
 	selectCallbackByIndex = true,
 	OnButton1 = function(_, data)
 		module:ConfirmCommodityPurchase(data)

@@ -13,6 +13,7 @@ local addon = LibStub("AceAddon-3.0"):GetAddon("YAAHA")
 local usesSharedAuctionHouse = addon.usesSharedAuctionHouse
 local saleCollector = addon:GetModule("SaleCollector")
 local breakdownData = addon:GetModule("BreakdownData")
+local dataProcessing = addon:GetModule("DataProcessing")
 local professionScanner = addon:GetModule("ProfessionScanner")
 local L = LibStub("AceLocale-3.0"):GetLocale("YAAHA")
 local auctionDBModule
@@ -175,11 +176,6 @@ local copperFields = {
 	"minBid",
 	"minBuyout",
 	"currentMarketValue",
-	"midweekMarketValue",
-	"weeklyMarketValue",
-	"biweeklyMarketValue",
-	"monthlyMarketValue",
-	"bimonthlyMarketValue",
 }
 
 local function ResolveAuctionHouseType(auctionHouseType)
@@ -276,7 +272,7 @@ local function GetItemSource(itemID, auctionHouseType)
 	end
 
 	local auctionDB = GetAuctionDB(auctionHouseType)
-	return auctionDB and auctionDB[itemID]
+	return dataProcessing:GetMarketItem(auctionDB, itemID)
 end
 
 local function GetItemValue(itemID, auctionHouseType, field)
@@ -294,6 +290,7 @@ local function GetRealmRollingSaleMetrics(itemID, auctionHouseType)
 	end
 end
 
+---@param source table
 local function CopyItemData(source)
 	-- Copy only the stable, calculated public surface. In particular, consumers
 	-- cannot mutate YAAHA's database or inspect its raw observation history.
@@ -302,9 +299,17 @@ local function CopyItemData(source)
 		local field = copperFields[index]
 		data[field] = NormalizeCopper(source[field])
 	end
+	local rollingValues = dataProcessing:GetRollingMarketValues(source)
+	if rollingValues then
+		for field, value in pairs(rollingValues) do
+			data[field] = NormalizeCopper(value)
+		end
+	end
 	-- This convenience pair follows the same shortest-to-longest fallback used by
 	-- YAAHA's internal valuations. Literal minimum bid and buyout are not market values.
-	data.firstNonZeroMarketValue, data.firstNonZeroMarketSource = addon:GetFirstMarketValue(data)
+	local marketValue, marketSource = addon:GetFirstMarketValue(source)
+	data.firstNonZeroMarketValue = NormalizeCopper(marketValue)
+	data.firstNonZeroMarketSource = marketSource
 	if type(source.auctionQuantity) == "number" and source.auctionQuantity > 0 then
 		data.auctionQuantity = NormalizeQuantity(source.auctionQuantity)
 	end
@@ -340,8 +345,9 @@ function API.IterateAuctionHouse(auctionHouseType)
 	-- Snapshot and sort the public results so a consumer cannot mutate YAAHA's
 	-- database and receives deterministic traversal even if data updates later.
 	local results = {}
-	for itemID, source in pairs(auctionDB) do
-		local data = CopyItemData(source)
+	for itemID in pairs(auctionDB) do
+		local source = dataProcessing:GetMarketItem(auctionDB, itemID)
+		local data = source and CopyItemData(source)
 		if data then
 			results[#results + 1] = { itemID, data }
 		end
@@ -451,7 +457,7 @@ end
 function API.GetAuctionHouseStats(auctionHouseType)
 	local scopeDB = GetAuctionContext(auctionHouseType)
 	local source = scopeDB and scopeDB.auctionStats
-	if not source or type(source.lastScan) ~= "number" or source.lastScan <= 0
+	if not source or not dataProcessing:IsRecentMarketTimestamp(source.lastScan)
 		or type(source.totalItems) ~= "number" or source.totalItems < 0
 		or type(source.totalListings) ~= "number" or source.totalListings < 0 then
 		return nil

@@ -37,6 +37,7 @@ local usesSharedAuctionHouse = addon.usesSharedAuctionHouse
 local module = addon:NewModule("Tooltip")
 local breakdownData = addon:GetModule("BreakdownData")
 local convertData = addon:GetModule("ConvertData")
+local dataProcessing = addon:GetModule("DataProcessing")
 local inventoryAverageBuy = addon:GetModule("InventoryAverageBuy")
 local professionScanner = addon:GetModule("ProfessionScanner")
 local saleCollector = addon:GetModule("SaleCollector")
@@ -49,11 +50,11 @@ local auctionPriceFields = {
 	{ "minBid", "Minimum bid", "01-minBid" },
 	{ "minBuyout", "Minimum buyout", "02-minBuyout" },
 	{ "currentMarketValue", "Current market value", "03-currentMarketValue" },
-	{ "midweekMarketValue", "3-day market value", "04-midweekMarketValue" },
-	{ "weeklyMarketValue", "7-day market value", "05-weeklyMarketValue" },
-	{ "biweeklyMarketValue", "14-day market value", "06-biweeklyMarketValue" },
-	{ "monthlyMarketValue", "30-day market value", "07-monthlyMarketValue" },
-	{ "bimonthlyMarketValue", "60-day market value", "08-bimonthlyMarketValue" },
+	{ "midweekMarketValue", "3-day market value", "04-midweekMarketValue", true },
+	{ "weeklyMarketValue", "7-day market value", "05-weeklyMarketValue", true },
+	{ "biweeklyMarketValue", "14-day market value", "06-biweeklyMarketValue", true },
+	{ "monthlyMarketValue", "30-day market value", "07-monthlyMarketValue", true },
+	{ "bimonthlyMarketValue", "60-day market value", "08-bimonthlyMarketValue", true },
 }
 
 local vendorPriceFields = {
@@ -87,14 +88,6 @@ local tooltipDisplayState = setmetatable({}, { __mode = "k" })
 local itemTooltipFlushPending = false
 local GREEN_NUMBER = addon.positiveNumberColor
 local RED_NUMBER = addon.negativeNumberColor
-local CRAFT_SALE_VALUE_FIELDS = {
-	"minBuyout",
-	"midweekMarketValue",
-	"weeklyMarketValue",
-	"biweeklyMarketValue",
-	"monthlyMarketValue",
-	"bimonthlyMarketValue",
-}
 
 local function FormatRate(rate)
 	return format(L["%s%%"], addon:FormatDecimal(rate * 100) or "")
@@ -290,25 +283,14 @@ local function AddCraftingLines(lineState, result, showBreakdown, multiplier)
 	end
 end
 
-local function GetCraftSaleValue(data)
-	if not data then
-		return
-	end
-	for index = 1, #CRAFT_SALE_VALUE_FIELDS do
-		local value = data[CRAFT_SALE_VALUE_FIELDS[index]]
-		if value and value > 0 then
-			return value
-		end
-	end
-end
-
 local function FormatCraftingValue(result, multiplier, auctionData, auctionCut)
 	if not result or not result.value then
 		return "--"
 	end
 	local craftingValue = result.value * multiplier
 	local value = addon:FormatMoney(craftingValue)
-	local saleValue = GetCraftSaleValue(auctionData)
+	local minBuyout = auctionData and auctionData.minBuyout
+	local saleValue = minBuyout and minBuyout > 0 and minBuyout or addon:GetFirstMarketValue(auctionData)
 	if saleValue then
 		-- Applicable Alchemy specializations increase expected saleable output
 		-- without changing the recipe's crafting or material costs.
@@ -324,7 +306,7 @@ end
 function module:AddItemData(tooltip, itemID, scope, suppressRefresh)
 	local activeScope, scopeDB, scopeName = GetContext(scope)
 	local auctionHouseType = addon:GetAuctionHouseTypeForScope(activeScope)
-	local data = scopeDB.auctionDB[itemID]
+	local data = dataProcessing:GetMarketItem(scopeDB.auctionDB, itemID)
 	local priceScope = activeScope == "realm" and "realm" or "factionrealm"
 	local settings = addon.db.profile.tooltip
 	local breakdown = (settings["10-breakdownValue"] or settings["11-breakdownResults"])
@@ -357,15 +339,23 @@ function module:AddItemData(tooltip, itemID, scope, suppressRefresh)
 	local multiplier = GetCursorStackCount(itemID)
 	local auctionCut = auctionHouseType == "Neutral" and 0.85 or 0.95
 	local lineState = CreateLineState(tooltip, scopeName)
+	local rollingValues = dataProcessing:GetRollingMarketValues(data)
 
 	for index = 1, #auctionPriceFields do
 		local field = auctionPriceFields[index]
 		local key = field[1]
-		local value = data[key]
+		local value
+		if field[4] then
+			value = rollingValues and rollingValues[key]
+		else
+			value = data[key]
+		end
 		if settings[field[3]] and value and value > 0 then
 			local isAuctionPrice = key == "minBid" or key == "minBuyout"
 			local display = addon:FormatMoney(value * multiplier, false, nil, isAuctionPrice)
-			local trend = key ~= "currentMarketValue" and data.trends and FormatTrend(data.trends[key], multiplier)
+			-- A stored trend describes the value calculated at the last scan.
+			local trend = field[4] and value == data[key] and data.trends
+				and FormatTrend(data.trends[key], multiplier)
 			if trend then
 				display = display .. "  " .. trend
 			end
@@ -464,8 +454,8 @@ function module:AddItemData(tooltip, itemID, scope, suppressRefresh)
 				result.totalValue and addon:FormatMoney(result.totalValue * multiplier) or "--")
 		end
 	end
-	if conversion and conversion.bestResult and data.currentMarketValue
-		and conversion.bestResult.totalValue < data.currentMarketValue then
+	local marketValue = conversion and conversion.bestResult and addon:GetFirstMarketValue(data)
+	if marketValue and conversion.bestResult.totalValue < marketValue then
 		local result = conversion.bestResult
 		local sourceName, sourceLink = C_Item.GetItemInfo(result.itemID)
 		local targetName, targetLink = C_Item.GetItemInfo(itemID)
@@ -513,7 +503,7 @@ function module:AddRecipeData(tooltip, spellID, scope, reuseHeader, suppressRefr
 		AddTooltipLine(lineState, PROFESSIONS_CRAFTING, L["Crafting cost"],
 			FormatCraftingValue(factionCrafting, 1,
 				factionCrafting and factionCrafting.outputItemID
-					and scopeDB.auctionDB[factionCrafting.outputItemID],
+					and dataProcessing:GetMarketItem(scopeDB.auctionDB, factionCrafting.outputItemID),
 				activeScope == "realm" and 0.85 or 0.95))
 	end
 	AddCraftingLines(lineState, factionCrafting, settings["20-craftingResults"], 1)

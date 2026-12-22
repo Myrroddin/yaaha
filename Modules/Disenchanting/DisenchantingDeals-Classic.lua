@@ -18,7 +18,6 @@ local LibStub = LibStub
 local pairs = pairs
 local PlaceAuctionBid = PlaceAuctionBid
 local QueryAuctionItems = QueryAuctionItems
-local RENOWN_LEVEL_UP_SKIP_BUTTON = RENOWN_LEVEL_UP_SKIP_BUTTON
 local sort = table.sort
 local StaticPopupDialogs = StaticPopupDialogs
 local StaticPopup_Hide = StaticPopup_Hide
@@ -285,16 +284,17 @@ end
 local function ShowCandidate(listing)
 	local scope = scanner:GetAuctionScope()
 	local disenchant = scope and disenchantingData:GetValue(listing.itemID, scope)
-	if not disenchant or not IsDisenchantingDeal(listing.buyout, disenchant.expectedValue) then
+	local expectedValue = disenchant and disenchant.expectedValue
+	if not expectedValue or not IsDisenchantingDeal(listing.buyout, expectedValue) then
 		return false
 	end
 
-	listing.expectedValue = disenchant.expectedValue
+	listing.expectedValue = expectedValue
 	currentCandidate = listing
-	local profit = disenchant.expectedValue - listing.buyout
+	local profit = expectedValue - listing.buyout
 	local text = format(L["Disenchanting deal: %s\nBuyout: %s\nDisenchant value: %s\nExpected profit: %s"],
 		listing.link or currentRequest.name, addon:FormatMoney(listing.buyout),
-		addon:FormatMoney(disenchant.expectedValue), addon:FormatMoney(profit, true, GREEN_NUMBER))
+		addon:FormatMoney(expectedValue), addon:FormatMoney(profit, true, GREEN_NUMBER))
 	local popup = StaticPopup_Show(POPUP_NAME, text, nil, listing)
 	if not popup then
 		currentCandidate = nil
@@ -496,7 +496,7 @@ end
 StaticPopupDialogs[POPUP_NAME] = {
 	text = "%s",
 	button1 = BUYOUT,
-	button2 = RENOWN_LEVEL_UP_SKIP_BUTTON,
+	button2 = L["Skip"],
 	OnAccept = function(_, data)
 		module:BuyCandidate(data)
 	end,

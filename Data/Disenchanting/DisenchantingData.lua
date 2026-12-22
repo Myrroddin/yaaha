@@ -308,7 +308,7 @@ local function AddUncommonRange(minItemLevel, maxItemLevel, requiredSkill, dust,
 	AddRange(WEAPON, UNCOMMON, minItemLevel, maxItemLevel, requiredSkill, weaponResults)
 end
 
-local function AddVanillaRanges()
+local function AddLegacyVanillaRanges()
 	-- This is the unmodified Vanilla baseline. Forever-specific additions,
 	-- replacements, and removals must never be added inside this function.
 	-- Expected quantities are unconditional: a 75% chance of an average 1.5
@@ -344,12 +344,89 @@ local function AddVanillaRanges()
 	AddSharedRange(EPIC, 56, 94, 200, { Result(20725, 1, 1, 2, 1.666) })
 end
 
+local function AddExactUncommonRange(minItemLevel, maxItemLevel, requiredSkill,
+	armorResults, weaponResults)
+	AddRange(ARMOR, UNCOMMON, minItemLevel, maxItemLevel, requiredSkill, armorResults)
+	AddRange(WEAPON, UNCOMMON, minItemLevel, maxItemLevel, requiredSkill, weaponResults)
+end
+
+local function AddEraOrForeverRanges(forever)
+	-- TSM 4.15.7 separates Forever from Vanilla. Most ranges agree, but Forever
+	-- retains Greater Magic Essence for two weapon bands and adds low-level rare
+	-- armor and weapon outcomes which do not exist in the Vanilla table.
+	AddExactUncommonRange(5, 15, 1,
+		{ Result(10938, 0.20, 1, 2, 0.30), Result(10940, 0.80, 1, 2, 1.20) },
+		{ Result(10938, 0.80, 1, 2, 1.20), Result(10940, 0.20, 1, 2, 0.30) })
+	AddExactUncommonRange(16, 20, 1,
+		{ Result(10939, 0.20, 1, 2, 0.30), Result(10940, 0.75, 2, 3, 1.85), Result(10978, 0.05, 1, 1, 0.05) },
+		{ Result(10939, 0.75, 1, 2, 1.10), Result(10940, 0.20, 2, 3, 0.50), Result(10978, 0.05, 1, 1, 0.05) })
+	AddExactUncommonRange(21, 25, 25,
+		{ Result(10940, 0.75, 4, 6, 3.75), Result(10978, 0.10, 1, 1, 0.10), Result(10998, 0.15, 1, 2, 0.22) },
+		{ Result(forever and 10939 or 10998, 0.75, 1, 2, 1.10), Result(10940, 0.15, 4, 6, 0.75), Result(10978, 0.10, 1, 1, 0.10) })
+	AddExactUncommonRange(26, 30, 50,
+		{ Result(11082, 0.20, 1, 2, 0.30), Result(11083, 0.75, 1, 2, 1.10), Result(11084, 0.05, 1, 1, 0.05) },
+		{ Result(forever and 10939 or 11082, 0.75, 1, 2, 1.10), Result(11083, 0.20, 1, 2, 0.30), Result(11084, 0.05, 1, 1, 0.05) })
+	AddExactUncommonRange(31, 35, 75,
+		{ Result(11083, 0.75, 2, 5, 2.55), Result(11134, 0.20, 1, 2, 0.30), Result(11138, 0.05, 1, 1, 0.05) },
+		{ Result(11083, 0.20, 2, 5, 0.70), Result(11134, 0.75, 1, 2, 1.10), Result(11138, 0.05, 1, 1, 0.05) })
+	AddExactUncommonRange(36, 40, 100,
+		{ Result(11135, 0.20, 1, 2, 0.30), Result(11137, 0.75, 1, 2, 1.10), Result(11139, 0.05, 1, 1, 0.05) },
+		{ Result(11135, 0.75, 1, 2, 1.10), Result(11137, 0.20, 1, 2, 0.30), Result(11139, 0.05, 1, 1, 0.05) })
+	AddExactUncommonRange(41, 45, 125,
+		{ Result(11137, 0.75, 2, 5, 2.55), Result(11174, 0.20, 1, 2, 0.30), Result(11177, 0.05, 1, 1, 0.05) },
+		{ Result(11137, 0.20, 2, 5, 0.70), Result(11174, 0.75, 1, 2, 1.10), Result(11177, 0.05, 1, 1, 0.05) })
+	AddExactUncommonRange(46, 50, 150,
+		{ Result(11175, 0.20, 1, 2, 0.30), Result(11176, 0.75, 1, 2, 1.10), Result(11178, 0.05, 1, 1, 0.05) },
+		{ Result(11175, 0.75, 1, 2, 1.10), Result(11176, 0.20, 1, 2, 0.30), Result(11178, 0.05, 1, 1, 0.05) })
+	AddExactUncommonRange(51, 55, 175,
+		{ Result(11176, 0.75, 2, 5, 2.55), Result(14343, 0.05, 1, 1, 0.05), Result(16202, 0.20, 1, 2, 0.30) },
+		{ Result(11176, 0.20, 2, 5, 0.70), Result(14343, 0.05, 1, 1, 0.05), Result(16202, 0.75, 1, 2, 1.10) })
+	AddExactUncommonRange(56, 60, 200,
+		{ Result(14344, 0.05, 1, 1, 0.05), Result(16203, 0.20, 1, 2, 0.30), Result(16204, 0.75, 1, 2, 1.10) },
+		{ Result(14344, 0.05, 1, 1, 0.05), Result(16203, 0.75, 1, 2, 1.10), Result(16204, 0.20, 1, 2, 0.30) })
+	AddExactUncommonRange(61, 99, 225,
+		{ Result(14344, 0.05, 1, 1, 0.05), Result(16203, 0.20, 2, 3, 0.50), Result(16204, 0.75, 2, 5, 2.55) },
+		{ Result(14344, 0.05, 1, 1, 0.05), Result(16203, 0.75, 2, 3, 1.85), Result(16204, 0.20, 2, 5, 0.70) })
+
+	if forever then
+		AddRange(ARMOR, RARE, 5, 15, 25, {
+			Result(10938, 0.20, 2, 3, 0.50), Result(10940, 0.80, 2, 3, 2),
+		})
+		AddRange(ARMOR, RARE, 16, 19, 25, {
+			Result(10939, 0.20, 2, 3, 0.50), Result(10940, 0.75, 3, 4, 2.625),
+			Result(10978, 0.05, 1, 1, 0.05),
+		})
+		AddRange(WEAPON, RARE, 16, 19, 25, {
+			Result(10939, 0.75, 2, 3, 1.875), Result(10940, 0.20, 3, 4, 0.70),
+			Result(10978, 0.05, 1, 1, 0.05),
+		})
+	end
+	AddSharedRange(RARE, 20, 25, 25, { Result(10978, 1, 1, 1, 1) })
+	AddSharedRange(RARE, 26, 30, 50, { Result(11084, 1, 1, 1, 1) })
+	AddSharedRange(RARE, 31, 35, 75, { Result(11138, 1, 1, 1, 1) })
+	AddSharedRange(RARE, 36, 40, 100, { Result(11139, 1, 1, 1, 1) })
+	AddSharedRange(RARE, 41, 45, 125, { Result(11177, 1, 1, 1, 1) })
+	AddSharedRange(RARE, 46, 50, 150, { Result(11178, 1, 1, 1, 1) })
+	AddSharedRange(RARE, 51, 55, 175, { Result(14343, 1, 1, 1, 1) })
+	AddSharedRange(RARE, 56, 60, 200, {
+		Result(14344, 0.995, 1, 1, 0.995), Result(20725, 0.005, 1, 1, 0.005),
+	})
+	AddSharedRange(RARE, 61, 99, 225, {
+		Result(14344, 0.99, 1, 1, 0.99), Result(20725, 0.01, 1, 1, 0.01),
+	})
+	AddSharedRange(EPIC, 40, 45, 100, { Result(11177, 1, 2, 4, 3) })
+	AddSharedRange(EPIC, 46, 50, 150, { Result(11178, 1, 2, 4, 3) })
+	AddSharedRange(EPIC, 51, 55, 175, { Result(14343, 1, 2, 4, 3) })
+	AddSharedRange(EPIC, 56, 60, 200, { Result(20725, 1, 1, 1, 1) })
+	AddSharedRange(EPIC, 61, 99, 225, { Result(20725, 1, 1, 2, 1.666) })
+end
+
 if isForever then
-	-- Forever starts from a private copy of the Vanilla ranges. Apply only
-	-- confirmed Forever additions, replacements, or removals after this call.
-	AddVanillaRanges()
-elseif isClassicEra or isTBC or isWrath then
-	AddVanillaRanges()
+	AddEraOrForeverRanges(true)
+elseif isClassicEra then
+	AddEraOrForeverRanges(false)
+elseif isTBC or isWrath then
+	AddLegacyVanillaRanges()
 end
 
 if isTBC or isWrath then
@@ -648,8 +725,7 @@ function module:GetValue(itemInfo, scope, priceDB)
 	for index = 1, #disenchant.results do
 		local result = disenchant.results[index]
 		local prices = auctionDB[result.itemID]
-		result.marketValue = addon:GetCurrentMarketValue(prices)
-		result.priceSource = result.marketValue and "currentMarketValue" or nil
+		result.marketValue, result.priceSource = addon:GetFirstMarketValue(prices)
 		result.missingPrice = not result.marketValue
 		if result.missingPrice then
 			result.marketValue = nil
